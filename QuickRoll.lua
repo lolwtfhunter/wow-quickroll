@@ -40,6 +40,7 @@ local function EnsureDB()
     local d = QuickRollDB
     if d.enabled == nil then d.enabled = true end
     if d.promptOnUnhandledRoll == nil then d.promptOnUnhandledRoll = true end
+    if d.autoConfirmBind == nil then d.autoConfirmBind = false end
     d.profiles = d.profiles or {}
     d.charProfile = d.charProfile or {}
     d.defaultProfile = d.defaultProfile or "Default"
@@ -272,6 +273,19 @@ rollFrame:SetScript("OnEvent", function(self, event, rollID)
     end
 
     TryDecide(0)
+end)
+
+-------------------------------------------------------------------------------
+--  "Looting X will bind it to you" confirmation - a separate popup from the
+--  roll itself, shown when actually looting a BoP item. Optional bypass.
+-------------------------------------------------------------------------------
+
+local lootBindFrame = CreateFrame("Frame")
+lootBindFrame:RegisterEvent("LOOT_BIND_CONFIRM")
+lootBindFrame:SetScript("OnEvent", function(self, event, slot)
+    if not db.autoConfirmBind then return end
+    ConfirmLootSlot(slot)
+    StaticPopup_Hide("LOOT_BIND")
 end)
 
 -------------------------------------------------------------------------------
@@ -543,9 +557,23 @@ local function BuildOptionsPanel()
         db.promptOnUnhandledRoll = self:GetChecked() and true or false
     end)
 
+    local autoConfirmBindButton = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    autoConfirmBindButton:SetPoint("TOPLEFT", promptButton, "BOTTOMLEFT", 0, -4)
+    autoConfirmBindButton.Text:SetText("Auto-confirm \"will bind\" loot prompts")
+    autoConfirmBindButton:SetChecked(db.autoConfirmBind)
+    autoConfirmBindButton:SetScript("OnClick", function(self)
+        db.autoConfirmBind = self:GetChecked() and true or false
+    end)
+
+    local autoConfirmHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    autoConfirmHelp:SetPoint("TOPLEFT", autoConfirmBindButton, "BOTTOMLEFT", 26, -2)
+    autoConfirmHelp:SetJustifyH("LEFT")
+    autoConfirmHelp:SetWidth(420)
+    autoConfirmHelp:SetText("Skips the separate \"Looting X will bind it to you\" popup. This is irreversible once confirmed, so it's off by default.")
+
     -- Profiles
     local profileHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    profileHeader:SetPoint("TOPLEFT", promptButton, "BOTTOMLEFT", 0, -16)
+    profileHeader:SetPoint("TOPLEFT", autoConfirmHelp, "BOTTOMLEFT", -26, -16)
     profileHeader:SetText("Profile (shared settings - assignable per character):")
 
     local profileDropdown = CreateFrame("Frame", "QuickRollProfileDropdown", panel, "UIDropDownMenuTemplate")
@@ -677,6 +705,7 @@ local function BuildOptionsPanel()
     RefreshOptionsUI = function()
         enableButton:SetChecked(db.enabled)
         promptButton:SetChecked(db.promptOnUnhandledRoll)
+        autoConfirmBindButton:SetChecked(db.autoConfirmBind)
         for quality, btn in pairs(rarityButtons) do
             local cur = profile.raritySettings[quality] or "off"
             btn:SetText(cur == "off" and "Off" or ROLL_LABEL[cur])
