@@ -126,114 +126,119 @@ local function GetItemIDFromLink(link)
 end
 
 -------------------------------------------------------------------------------
---  "Always Need/Greed/Pass" prompt - shown next to an unhandled roll so the
---  player can both roll now AND save a permanent per-item override.
+--  "Always Need/Greed/Pass" row - attached directly to Blizzard's own native
+--  roll popup (GroupLootFrame1-4) rather than a separate floating frame, so
+--  it reads as part of the same prompt instead of a second competing one.
+--  Anchoring to the native frame also means it rides along for free when
+--  Blizzard repositions/stacks multiple simultaneous roll popups itself.
 -------------------------------------------------------------------------------
 
-local promptPool = {}
-local activePrompts = {}
-local promptOrder = {}
+local GROUP_LOOT_FRAME_COUNT = 4
+local alwaysRows = {}
 
-local function RepositionPrompts()
-    for i, rollID in ipairs(promptOrder) do
-        local frame = activePrompts[rollID]
-        if frame then
-            frame:ClearAllPoints()
-            frame:SetPoint("TOP", UIParent, "TOP", 0, -220 - (i - 1) * 64)
-        end
-    end
-end
+local function CreateAlwaysRow(i)
+    local nativeFrame = _G["GroupLootFrame" .. i]
+    if not nativeFrame then return nil end
 
-local function CreatePromptFrame()
-    local frame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-    frame:SetSize(230, 56)
-    frame:SetFrameStrata("DIALOG")
-    frame:SetBackdrop({
+    local row = CreateFrame("Frame", nil, nativeFrame, "BackdropTemplate")
+    row:SetSize(176, 22)
+    row:SetPoint("TOP", nativeFrame, "BOTTOM", 0, -1)
+    row:SetFrameStrata(nativeFrame:GetFrameStrata())
+    row:SetBackdrop({
         bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
         edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        edgeSize = 10,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        edgeSize = 8,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
     })
-    frame:SetBackdropColor(0, 0, 0, 0.8)
+    row:SetBackdropColor(0, 0, 0, 0.75)
+    row:Hide()
 
-    local label = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    label:SetPoint("TOPLEFT", 8, -6)
-    label:SetPoint("TOPRIGHT", -20, -6)
-    label:SetJustifyH("LEFT")
-    frame.label = label
+    local label = row:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    label:SetPoint("LEFT", 6, 0)
+    label:SetText("Always:")
 
-    local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    closeButton:SetSize(20, 20)
-    closeButton:SetPoint("TOPRIGHT", 2, 2)
-    frame.closeButton = closeButton
-
-    local sub = frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    sub:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
-    sub:SetText("Always:")
+    local closeButton = CreateFrame("Button", nil, row, "UIPanelCloseButton")
+    closeButton:SetSize(16, 16)
+    closeButton:SetPoint("RIGHT", -2, 0)
+    closeButton:SetScript("OnClick", function()
+        row.boundRollID = nil
+        row:Hide()
+    end)
 
     local buttons = {}
     local lastAnchor
     for _, choice in ipairs({ "need", "greed", "pass" }) do
-        local btn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        btn:SetSize(62, 20)
+        local btn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        btn:SetSize(44, 18)
         if lastAnchor then
-            btn:SetPoint("LEFT", lastAnchor, "RIGHT", 4, 0)
+            btn:SetPoint("LEFT", lastAnchor, "RIGHT", 2, 0)
         else
-            btn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 8, 6)
+            btn:SetPoint("LEFT", label, "RIGHT", 4, 0)
         end
         btn:SetText(ROLL_LABEL[choice])
         buttons[choice] = btn
         lastAnchor = btn
     end
-    frame.buttons = buttons
+    row.buttons = buttons
 
-    return frame
-end
-
-local function ReleasePromptFrame(rollID)
-    local frame = activePrompts[rollID]
-    if not frame then return end
-
-    frame:Hide()
-    frame:ClearAllPoints()
-    activePrompts[rollID] = nil
-    for i, id in ipairs(promptOrder) do
-        if id == rollID then
-            table.remove(promptOrder, i)
-            break
-        end
-    end
-    table.insert(promptPool, frame)
-    RepositionPrompts()
-end
-
-local function ShowPrompt(rollID, itemID, link, name)
-    if not db.promptOnUnhandledRoll then return end
-    if activePrompts[rollID] then return end
-
-    local frame = table.remove(promptPool) or CreatePromptFrame()
-    activePrompts[rollID] = frame
-    table.insert(promptOrder, rollID)
-
-    frame.label:SetText(link or name or ("Item " .. itemID))
-    for choice, btn in pairs(frame.buttons) do
-        btn:SetScript("OnClick", function()
-            profile.itemOverrides[itemID] = choice
-            RollOnLoot(rollID, ROLL_TYPE[choice])
-            print(PREFIX .. ("Will always %s: %s"):format(ROLL_LABEL[choice], link or name or ("item " .. itemID)))
-            RefreshOptionsUI()
-        end)
-    end
-    frame.closeButton:SetScript("OnClick", function()
-        ReleasePromptFrame(rollID)
+    -- The native frame gets reused for a later, different roll - make sure
+    -- a stale row can never linger on top of that new roll.
+    nativeFrame:HookScript("OnHide", function()
+        row.boundRollID = nil
+        row:Hide()
     end)
 
-    frame:Show()
-    RepositionPrompts()
+    return row
+end
+
+local function GetAlwaysRow(i)
+    if not alwaysRows[i] then
+        alwaysRows[i] = CreateAlwaysRow(i)
+    end
+    return alwaysRows[i]
+end
+
+local function HideAlwaysRowForRoll(rollID)
+    for i = 1, GROUP_LOOT_FRAME_COUNT do
+        local row = alwaysRows[i]
+        if row and row.boundRollID == rollID then
+            row.boundRollID = nil
+            row:Hide()
+        end
+    end
+end
+
+local function TryAttachAlwaysRow(rollID, itemID, link, name, attempts)
+    if not db.promptOnUnhandledRoll then return end
+
+    for i = 1, GROUP_LOOT_FRAME_COUNT do
+        local nativeFrame = _G["GroupLootFrame" .. i]
+        if nativeFrame and nativeFrame:IsShown() and nativeFrame.rollID == rollID then
+            local row = GetAlwaysRow(i)
+            if row then
+                row.boundRollID = rollID
+                for choice, btn in pairs(row.buttons) do
+                    btn:SetScript("OnClick", function()
+                        profile.itemOverrides[itemID] = choice
+                        RollOnLoot(rollID, ROLL_TYPE[choice])
+                        print(PREFIX .. ("Will always %s: %s"):format(ROLL_LABEL[choice], link or name or ("item " .. itemID)))
+                        RefreshOptionsUI()
+                    end)
+                end
+                row:Show()
+            end
+            return
+        end
+    end
+
+    attempts = attempts or 0
+    if attempts < 10 then
+        C_Timer.After(0.15, function() TryAttachAlwaysRow(rollID, itemID, link, name, attempts + 1) end)
+    end
 end
 
 hooksecurefunc("RollOnLoot", function(rollID)
-    ReleasePromptFrame(rollID)
+    HideAlwaysRowForRoll(rollID)
 end)
 
 -------------------------------------------------------------------------------
@@ -245,7 +250,7 @@ rollFrame:RegisterEvent("START_LOOT_ROLL")
 rollFrame:RegisterEvent("CANCEL_LOOT_ROLL")
 rollFrame:SetScript("OnEvent", function(self, event, rollID)
     if event == "CANCEL_LOOT_ROLL" then
-        ReleasePromptFrame(rollID)
+        HideAlwaysRowForRoll(rollID)
         return
     end
 
@@ -268,7 +273,7 @@ rollFrame:SetScript("OnEvent", function(self, event, rollID)
             RollOnLoot(rollID, ROLL_TYPE[choice])
             print(PREFIX .. ("Auto-%s: %s"):format(ROLL_LABEL[choice], link or ("item " .. itemID)))
         else
-            ShowPrompt(rollID, itemID, link, name)
+            TryAttachAlwaysRow(rollID, itemID, link, name)
         end
     end
 
@@ -287,10 +292,27 @@ end)
 -- show, with the real slot already available as its own `data` argument.
 -- A race here previously left the native popup sitting on screen (looking
 -- like it was "blocking" everything) even though the setting was on.
+
+-- An item QuickRoll already has a rule for (a rarity rule, or a specific
+-- override - including one just set via an "Always" click) has already had
+-- its real decision made; the bind confirmation adds nothing further for
+-- the player to decide, so it bypasses automatically regardless of the
+-- general toggle below.
+local function SlotHasQuickRollRule(slot)
+    local link = GetLootSlotLink and GetLootSlotLink(slot)
+    local itemID = link and GetItemIDFromLink(link)
+    if not itemID then return false end
+    if profile.itemOverrides[itemID] then return true end
+
+    local _, _, _, _, quality = GetLootSlotInfo(slot)
+    local rule = quality and profile.raritySettings[quality]
+    return rule ~= nil and rule ~= "off"
+end
+
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
-    if which == "LOOT_BIND" and db.autoConfirmBind then
-        StaticPopup_Hide("LOOT_BIND")
-        if data then
+    if which == "LOOT_BIND" and data then
+        if db.autoConfirmBind or SlotHasQuickRollRule(data) then
+            StaticPopup_Hide("LOOT_BIND")
             ConfirmLootSlot(data)
         end
     end
@@ -577,7 +599,7 @@ local function BuildOptionsPanel()
     autoConfirmHelp:SetPoint("TOPLEFT", autoConfirmBindButton, "BOTTOMLEFT", 26, -2)
     autoConfirmHelp:SetJustifyH("LEFT")
     autoConfirmHelp:SetWidth(420)
-    autoConfirmHelp:SetText("Skips the separate \"Looting X will bind it to you\" popup. This is irreversible once confirmed, so it's off by default.")
+    autoConfirmHelp:SetText("Items QuickRoll already has a rule for (rarity rule, override, or an \"Always\" click) always skip this popup. This setting additionally skips it for EVERY bind, including manual rolls with no rule - irreversible once confirmed, so it's off by default.")
 
     -- Profiles
     local profileHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
