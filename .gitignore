@@ -1,0 +1,7 @@
+# Local build output
+dist/
+*.zip
+
+# OS/editor cruft
+.DS_Store
+Thumbs.db

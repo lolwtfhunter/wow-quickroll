@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: QuickRoll
+## Notes: Auto Need/Greed/Pass on loot rolls, by item rarity or specific item.
+## Author: biggsir
+## Version: 1.0
+## SavedVariables: QuickRollDB
+QuickRoll.lua
