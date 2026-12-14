@@ -297,24 +297,47 @@ end)
 -- override - including one just set via an "Always" click) has already had
 -- its real decision made; the bind confirmation adds nothing further for
 -- the player to decide, so it bypasses automatically regardless of the
--- general toggle below.
+-- general toggle below. Returns a reason string too, purely for the debug
+-- print below - this is what to read if the popup ever shows unexpectedly.
 local function SlotHasQuickRollRule(slot)
     local link = GetLootSlotLink and GetLootSlotLink(slot)
     local itemID = link and GetItemIDFromLink(link)
-    if not itemID then return false end
-    if profile.itemOverrides[itemID] then return true end
+    if not itemID then
+        return false, "couldn't identify the item for this loot slot"
+    end
+
+    if profile.itemOverrides[itemID] then
+        return true, ("item override: %s"):format(ROLL_LABEL[profile.itemOverrides[itemID]] or profile.itemOverrides[itemID])
+    end
 
     local _, _, _, _, quality = GetLootSlotInfo(slot)
     local rule = quality and profile.raritySettings[quality]
-    return rule ~= nil and rule ~= "off"
+    if rule and rule ~= "off" then
+        return true, ("rarity rule: %s"):format(ROLL_LABEL[rule] or rule)
+    end
+
+    return false, ("no override or rarity rule for itemID %d (quality %s)"):format(itemID, tostring(quality))
+end
+
+-- Some servers/clients may reuse a different StaticPopupDialogs key for
+-- this exact popup - matching on the dialog's own template text (rather
+-- than only the literal "LOOT_BIND" key Blizzard uses by default) means
+-- this still catches it even if the key name ever turns out to differ.
+local function IsBindLootPopup(which)
+    if which == "LOOT_BIND" then return true end
+    local info = StaticPopupDialogs[which]
+    return info and info.text and info.text:find("will bind it to you", 1, true) ~= nil
 end
 
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
-    if which == "LOOT_BIND" and data then
-        if db.autoConfirmBind or SlotHasQuickRollRule(data) then
-            StaticPopup_Hide("LOOT_BIND")
-            ConfirmLootSlot(data)
-        end
+    if not IsBindLootPopup(which) or not data then return end
+
+    local hasRule, reason = SlotHasQuickRollRule(data)
+    if db.autoConfirmBind or hasRule then
+        StaticPopup_Hide(which)
+        ConfirmLootSlot(data)
+    else
+        print(PREFIX .. ("Didn't auto-confirm the bind prompt (popup key: %s): %s."):format(which, reason))
     end
 end)
 
