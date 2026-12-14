@@ -280,12 +280,20 @@ end)
 --  roll itself, shown when actually looting a BoP item. Optional bypass.
 -------------------------------------------------------------------------------
 
-local lootBindFrame = CreateFrame("Frame")
-lootBindFrame:RegisterEvent("LOOT_BIND_CONFIRM")
-lootBindFrame:SetScript("OnEvent", function(self, event, slot)
-    if not db.autoConfirmBind then return end
-    ConfirmLootSlot(slot)
-    StaticPopup_Hide("LOOT_BIND")
+-- Intercepting at StaticPopup_Show itself (rather than listening for our
+-- own LOOT_BIND_CONFIRM event alongside Blizzard's default UI) sidesteps
+-- any event-ordering race between the two listeners - this fires exactly
+-- once, synchronously, for the exact popup Blizzard itself is about to
+-- show, with the real slot already available as its own `data` argument.
+-- A race here previously left the native popup sitting on screen (looking
+-- like it was "blocking" everything) even though the setting was on.
+hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
+    if which == "LOOT_BIND" and db.autoConfirmBind then
+        StaticPopup_Hide("LOOT_BIND")
+        if data then
+            ConfirmLootSlot(data)
+        end
+    end
 end)
 
 -------------------------------------------------------------------------------
