@@ -16,22 +16,98 @@ local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
 QuickRollDB = QuickRollDB or {}
 
+-------------------------------------------------------------------------------
+--  Profiles: one named settings bundle per profile, assignable per character.
+--  QuickRollDB itself is account-wide, so every profile/assignment already
+--  lives in the same place on disk this client syncs across computers (if
+--  anything syncs it at all) - no separate cross-computer mechanism needed.
+-------------------------------------------------------------------------------
+
+local function NonEmpty(s)
+    if s and s ~= "" then return s end
+    return nil
+end
+
+-- GetRealmName() can return "" (not nil) on some servers - treat that the
+-- same as missing rather than producing a malformed "Name-" key.
+local function CharKey()
+    local name = UnitName("player") or "?"
+    local realm = NonEmpty(GetRealmName()) or "?"
+    return name .. "-" .. realm
+end
+
 local function EnsureDB()
-    local db = QuickRollDB
-    if db.enabled == nil then db.enabled = true end
-    db.raritySettings = db.raritySettings or {}
-    db.itemOverrides = db.itemOverrides or {}
-    return db
+    local d = QuickRollDB
+    if d.enabled == nil then d.enabled = true end
+    if d.promptOnUnhandledRoll == nil then d.promptOnUnhandledRoll = true end
+    d.profiles = d.profiles or {}
+    d.charProfile = d.charProfile or {}
+    d.defaultProfile = d.defaultProfile or "Default"
+
+    -- One-time migration: the very first version of this addon stored
+    -- raritySettings/itemOverrides flat on QuickRollDB, before profiles
+    -- existed.
+    if d.raritySettings or d.itemOverrides then
+        local p = d.profiles[d.defaultProfile] or {}
+        d.profiles[d.defaultProfile] = p
+        p.raritySettings = p.raritySettings or {}
+        p.itemOverrides = p.itemOverrides or {}
+        for q, choice in pairs(d.raritySettings or {}) do
+            p.raritySettings[q] = p.raritySettings[q] or choice
+        end
+        for itemID, choice in pairs(d.itemOverrides or {}) do
+            p.itemOverrides[itemID] = p.itemOverrides[itemID] or choice
+        end
+        d.raritySettings = nil
+        d.itemOverrides = nil
+    end
+
+    return d
 end
 
 local db = EnsureDB()
+
+local function EnsureProfile(name)
+    db.profiles[name] = db.profiles[name] or {}
+    local p = db.profiles[name]
+    p.raritySettings = p.raritySettings or {}
+    p.itemOverrides = p.itemOverrides or {}
+    return p
+end
+
+local function GetActiveProfileName()
+    return db.charProfile[CharKey()] or db.defaultProfile or "Default"
+end
+
+local function GetProfileNames()
+    local names = {}
+    for name in pairs(db.profiles) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+local activeProfileName = GetActiveProfileName()
+local profile = EnsureProfile(activeProfileName)
+
+-- Assigned once the options panel is built; safe no-op default so an early
+-- SwitchProfile call (shouldn't happen, but just in case) never errors.
+local RefreshOptionsUI = function() end
+
+local function SwitchProfile(name)
+    activeProfileName = name
+    profile = EnsureProfile(name)
+    db.charProfile[CharKey()] = name
+    RefreshOptionsUI()
+end
 
 -------------------------------------------------------------------------------
 --  Decision logic
 -------------------------------------------------------------------------------
 
 local function DecideRollChoice(itemID, quality, canNeed, canGreed)
-    local choice = db.itemOverrides[itemID] or db.raritySettings[quality]
+    local choice = profile.itemOverrides[itemID] or profile.raritySettings[quality]
     if not choice or choice == "off" then return nil end
 
     if choice == "need" and not canNeed then
@@ -49,16 +125,133 @@ local function GetItemIDFromLink(link)
 end
 
 -------------------------------------------------------------------------------
+--  "Always Need/Greed/Pass" prompt - shown next to an unhandled roll so the
+--  player can both roll now AND save a permanent per-item override.
+-------------------------------------------------------------------------------
+
+local promptPool = {}
+local activePrompts = {}
+local promptOrder = {}
+
+local function RepositionPrompts()
+    for i, rollID in ipairs(promptOrder) do
+        local frame = activePrompts[rollID]
+        if frame then
+            frame:ClearAllPoints()
+            frame:SetPoint("TOP", UIParent, "TOP", 0, -220 - (i - 1) * 64)
+        end
+    end
+end
+
+local function CreatePromptFrame()
+    local frame = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    frame:SetSize(230, 56)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetBackdrop({
+        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 10,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    frame:SetBackdropColor(0, 0, 0, 0.8)
+
+    local label = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    label:SetPoint("TOPLEFT", 8, -6)
+    label:SetPoint("TOPRIGHT", -20, -6)
+    label:SetJustifyH("LEFT")
+    frame.label = label
+
+    local closeButton = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    closeButton:SetSize(20, 20)
+    closeButton:SetPoint("TOPRIGHT", 2, 2)
+    frame.closeButton = closeButton
+
+    local sub = frame:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    sub:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -2)
+    sub:SetText("Always:")
+
+    local buttons = {}
+    local lastAnchor
+    for _, choice in ipairs({ "need", "greed", "pass" }) do
+        local btn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+        btn:SetSize(62, 20)
+        if lastAnchor then
+            btn:SetPoint("LEFT", lastAnchor, "RIGHT", 4, 0)
+        else
+            btn:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 8, 6)
+        end
+        btn:SetText(ROLL_LABEL[choice])
+        buttons[choice] = btn
+        lastAnchor = btn
+    end
+    frame.buttons = buttons
+
+    return frame
+end
+
+local function ReleasePromptFrame(rollID)
+    local frame = activePrompts[rollID]
+    if not frame then return end
+
+    frame:Hide()
+    frame:ClearAllPoints()
+    activePrompts[rollID] = nil
+    for i, id in ipairs(promptOrder) do
+        if id == rollID then
+            table.remove(promptOrder, i)
+            break
+        end
+    end
+    table.insert(promptPool, frame)
+    RepositionPrompts()
+end
+
+local function ShowPrompt(rollID, itemID, link, name)
+    if not db.promptOnUnhandledRoll then return end
+    if activePrompts[rollID] then return end
+
+    local frame = table.remove(promptPool) or CreatePromptFrame()
+    activePrompts[rollID] = frame
+    table.insert(promptOrder, rollID)
+
+    frame.label:SetText(link or name or ("Item " .. itemID))
+    for choice, btn in pairs(frame.buttons) do
+        btn:SetScript("OnClick", function()
+            profile.itemOverrides[itemID] = choice
+            RollOnLoot(rollID, ROLL_TYPE[choice])
+            print(PREFIX .. ("Will always %s: %s"):format(ROLL_LABEL[choice], link or name or ("item " .. itemID)))
+            RefreshOptionsUI()
+        end)
+    end
+    frame.closeButton:SetScript("OnClick", function()
+        ReleasePromptFrame(rollID)
+    end)
+
+    frame:Show()
+    RepositionPrompts()
+end
+
+hooksecurefunc("RollOnLoot", function(rollID)
+    ReleasePromptFrame(rollID)
+end)
+
+-------------------------------------------------------------------------------
 --  Loot roll handling
 -------------------------------------------------------------------------------
 
 local rollFrame = CreateFrame("Frame")
 rollFrame:RegisterEvent("START_LOOT_ROLL")
+rollFrame:RegisterEvent("CANCEL_LOOT_ROLL")
 rollFrame:SetScript("OnEvent", function(self, event, rollID)
+    if event == "CANCEL_LOOT_ROLL" then
+        ReleasePromptFrame(rollID)
+        return
+    end
+
     if not db.enabled then return end
 
     local function TryDecide(attempts)
-        local _, _, _, quality, _, canNeed, canGreed = GetLootRollItemInfo(rollID)
+        local _, name, _, quality, _, canNeed, canGreed = GetLootRollItemInfo(rollID)
         local link = GetLootRollItemLink(rollID)
         local itemID = GetItemIDFromLink(link)
 
@@ -73,6 +266,8 @@ rollFrame:SetScript("OnEvent", function(self, event, rollID)
         if choice then
             RollOnLoot(rollID, ROLL_TYPE[choice])
             print(PREFIX .. ("Auto-%s: %s"):format(ROLL_LABEL[choice], link or ("item " .. itemID)))
+        else
+            ShowPrompt(rollID, itemID, link, name)
         end
     end
 
@@ -127,13 +322,13 @@ local function CreateItemRow(parent, itemID, choice, onRemove)
     actionButton:SetText(ROLL_LABEL[choice] or "Greed")
     actionButton:SetScript("OnClick", function(self)
         local order = { "need", "greed", "pass" }
-        local cur = db.itemOverrides[itemID] or "greed"
+        local cur = profile.itemOverrides[itemID] or "greed"
         local idx = 1
         for i, v in ipairs(order) do
             if v == cur then idx = i break end
         end
         local nextChoice = order[(idx % #order) + 1]
-        db.itemOverrides[itemID] = nextChoice
+        profile.itemOverrides[itemID] = nextChoice
         self:SetText(ROLL_LABEL[nextChoice])
     end)
 
@@ -165,14 +360,14 @@ local function RefreshItemList(listContent)
 
     local y = 0
     local ids = {}
-    for itemID in pairs(db.itemOverrides) do
+    for itemID in pairs(profile.itemOverrides) do
         table.insert(ids, itemID)
     end
     table.sort(ids)
 
     for _, itemID in ipairs(ids) do
-        local row = CreateItemRow(listContent, itemID, db.itemOverrides[itemID], function(removedID)
-            db.itemOverrides[removedID] = nil
+        local row = CreateItemRow(listContent, itemID, profile.itemOverrides[itemID], function(removedID)
+            profile.itemOverrides[removedID] = nil
             RefreshItemList(listContent)
         end)
         row:SetParent(listContent)
@@ -198,6 +393,126 @@ local function GetItemIDFromInput(input)
     return nil
 end
 
+local function GetPopupEditBox(self)
+    return self.EditBox or self.editBox
+end
+
+-------------------------------------------------------------------------------
+--  Keybind: add the hovered item to the Need/Greed/Pass list after the fact
+--  (e.g. it's already sitting in your bags from a loot you didn't have a
+--  rule for yet). See Bindings.xml.
+-------------------------------------------------------------------------------
+
+BINDING_HEADER_QUICKROLL = "QuickRoll"
+BINDING_NAME_QUICKROLL_ADDITEM = "Add Hovered Item to Need/Greed/Pass List"
+
+local addItemMenuFrame = CreateFrame("Frame", "QuickRollAddItemMenuFrame", UIParent, "UIDropDownMenuTemplate")
+
+function QuickRoll_AddHoveredItemKey()
+    local _, link = GameTooltip:GetItem()
+    if not link then
+        print(PREFIX .. "No item under your cursor.")
+        return
+    end
+
+    local itemID = GetItemIDFromLink(link)
+    if not itemID then
+        print(PREFIX .. "Couldn't identify that item.")
+        return
+    end
+
+    local function SetOverride(choice)
+        profile.itemOverrides[itemID] = choice
+        print(PREFIX .. ("Added to Always %s: %s"):format(ROLL_LABEL[choice], link))
+        RefreshOptionsUI()
+    end
+
+    local menuList = {
+        { text = link, isTitle = true, notCheckable = true },
+        { text = "Always Need", notCheckable = true, func = function() SetOverride("need") end },
+        { text = "Always Greed", notCheckable = true, func = function() SetOverride("greed") end },
+        { text = "Always Pass", notCheckable = true, func = function() SetOverride("pass") end },
+    }
+
+    if profile.itemOverrides[itemID] then
+        table.insert(menuList, {
+            text = "Remove Override",
+            notCheckable = true,
+            func = function()
+                profile.itemOverrides[itemID] = nil
+                print(PREFIX .. ("Removed override: %s"):format(link))
+                RefreshOptionsUI()
+            end,
+        })
+    end
+
+    EasyMenu(menuList, addItemMenuFrame, "cursor", 0, 0, "MENU")
+end
+
+-- Auto-assign a default key the first time this addon ever runs.
+local bindLoader = CreateFrame("Frame")
+bindLoader:RegisterEvent("PLAYER_LOGIN")
+bindLoader:SetScript("OnEvent", function()
+    if db.defaultBindSet then return end
+    db.defaultBindSet = true
+    if not GetBindingKey("QUICKROLL_ADDITEM") then
+        SetBinding("CTRL-INSERT", "QUICKROLL_ADDITEM")
+        SaveBindings(GetCurrentBindingSet())
+        print(PREFIX .. "Keybind set: hover an item and press CTRL-INSERT to add it to your Need/Greed/Pass list. Change it anytime under Key Bindings > QuickRoll.")
+    end
+end)
+
+StaticPopupDialogs["QUICKROLL_NEW_PROFILE"] = {
+    text = "New profile name:",
+    button1 = "Create",
+    button2 = "Cancel",
+    hasEditBox = true,
+    OnAccept = function(self)
+        local editBox = GetPopupEditBox(self)
+        local name = editBox and editBox:GetText()
+        name = name and name:trim()
+        if name and name ~= "" then
+            SwitchProfile(name)
+        end
+    end,
+    EditBoxOnEnterPressed = function(self)
+        self:GetParent().button1:Click()
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+}
+
+StaticPopupDialogs["QUICKROLL_DELETE_PROFILE"] = {
+    text = "Delete profile '%s'? This cannot be undone.",
+    button1 = "Delete",
+    button2 = "Cancel",
+    OnAccept = function(self, name)
+        if not name or not db.profiles[name] then return end
+        if #GetProfileNames() <= 1 then
+            print(PREFIX .. "Can't delete the only profile.")
+            return
+        end
+
+        db.profiles[name] = nil
+        for charKey, assigned in pairs(db.charProfile) do
+            if assigned == name then db.charProfile[charKey] = nil end
+        end
+        if db.defaultProfile == name then
+            db.defaultProfile = GetProfileNames()[1]
+        end
+
+        if activeProfileName == name then
+            SwitchProfile(GetActiveProfileName())
+        else
+            RefreshOptionsUI()
+        end
+    end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+}
+
 local function BuildOptionsPanel()
     local panel = CreateFrame("Frame")
     panel.name = "QuickRoll"
@@ -220,8 +535,64 @@ local function BuildOptionsPanel()
         db.enabled = self:GetChecked() and true or false
     end)
 
+    local promptButton = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    promptButton:SetPoint("TOPLEFT", enableButton, "BOTTOMLEFT", 0, -4)
+    promptButton.Text:SetText("Pop up \"Always Need/Greed/Pass\" for unhandled rolls")
+    promptButton:SetChecked(db.promptOnUnhandledRoll)
+    promptButton:SetScript("OnClick", function(self)
+        db.promptOnUnhandledRoll = self:GetChecked() and true or false
+    end)
+
+    -- Profiles
+    local profileHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    profileHeader:SetPoint("TOPLEFT", promptButton, "BOTTOMLEFT", 0, -16)
+    profileHeader:SetText("Profile (shared settings - assignable per character):")
+
+    local profileDropdown = CreateFrame("Frame", "QuickRollProfileDropdown", panel, "UIDropDownMenuTemplate")
+    profileDropdown:SetPoint("TOPLEFT", profileHeader, "BOTTOMLEFT", -16, -4)
+    UIDropDownMenu_SetWidth(profileDropdown, 140)
+    UIDropDownMenu_Initialize(profileDropdown, function()
+        for _, name in ipairs(GetProfileNames()) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = name
+            info.checked = (name == activeProfileName)
+            info.func = function() SwitchProfile(name) end
+            UIDropDownMenu_AddButton(info)
+        end
+    end)
+    UIDropDownMenu_SetText(profileDropdown, activeProfileName)
+
+    local newProfileButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    newProfileButton:SetSize(70, 22)
+    newProfileButton:SetPoint("LEFT", profileDropdown, "RIGHT", 10, 2)
+    newProfileButton:SetText("New")
+    newProfileButton:SetScript("OnClick", function()
+        StaticPopup_Show("QUICKROLL_NEW_PROFILE")
+    end)
+
+    local deleteProfileButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    deleteProfileButton:SetSize(70, 22)
+    deleteProfileButton:SetPoint("LEFT", newProfileButton, "RIGHT", 6, 0)
+    deleteProfileButton:SetText("Delete")
+    deleteProfileButton:SetScript("OnClick", function()
+        if #GetProfileNames() <= 1 then
+            print(PREFIX .. "Can't delete the only profile.")
+            return
+        end
+        StaticPopup_Show("QUICKROLL_DELETE_PROFILE", activeProfileName, nil, activeProfileName)
+    end)
+
+    local makeDefaultButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    makeDefaultButton:SetSize(110, 22)
+    makeDefaultButton:SetPoint("LEFT", deleteProfileButton, "RIGHT", 6, 0)
+    makeDefaultButton:SetText("Make Default")
+    makeDefaultButton:SetScript("OnClick", function()
+        db.defaultProfile = activeProfileName
+        print(PREFIX .. ("'%s' is now the default profile for new characters."):format(activeProfileName))
+    end)
+
     local rarityHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    rarityHeader:SetPoint("TOPLEFT", enableButton, "BOTTOMLEFT", 0, -16)
+    rarityHeader:SetPoint("TOPLEFT", profileDropdown, "BOTTOMLEFT", 16, -16)
     rarityHeader:SetText("By rarity:")
 
     local anchor = rarityHeader
@@ -236,16 +607,16 @@ local function BuildOptionsPanel()
         local cycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
         cycleButton:SetSize(80, 22)
         cycleButton:SetPoint("LEFT", label, "RIGHT", 8, 0)
-        local current = db.raritySettings[quality] or "off"
+        local current = profile.raritySettings[quality] or "off"
         cycleButton:SetText(current == "off" and "Off" or ROLL_LABEL[current])
         cycleButton:SetScript("OnClick", function(self)
-            local cur = db.raritySettings[quality] or "off"
+            local cur = profile.raritySettings[quality] or "off"
             local idx = 1
             for i, v in ipairs(CYCLE_ORDER) do
                 if v == cur then idx = i break end
             end
             local nextChoice = CYCLE_ORDER[(idx % #CYCLE_ORDER) + 1]
-            db.raritySettings[quality] = nextChoice
+            profile.raritySettings[quality] = nextChoice
             self:SetText(nextChoice == "off" and "Off" or ROLL_LABEL[nextChoice])
         end)
 
@@ -288,7 +659,7 @@ local function BuildOptionsPanel()
     addBox:SetScript("OnEnterPressed", function(self)
         local itemID = GetItemIDFromInput(self:GetText())
         if itemID then
-            db.itemOverrides[itemID] = db.itemOverrides[itemID] or "greed"
+            profile.itemOverrides[itemID] = profile.itemOverrides[itemID] or "greed"
             RefreshItemList(listContent)
         end
         self:SetText("")
@@ -302,6 +673,17 @@ local function BuildOptionsPanel()
     end)
 
     RefreshItemList(listContent)
+
+    RefreshOptionsUI = function()
+        enableButton:SetChecked(db.enabled)
+        promptButton:SetChecked(db.promptOnUnhandledRoll)
+        for quality, btn in pairs(rarityButtons) do
+            local cur = profile.raritySettings[quality] or "off"
+            btn:SetText(cur == "off" and "Off" or ROLL_LABEL[cur])
+        end
+        RefreshItemList(listContent)
+        UIDropDownMenu_SetText(profileDropdown, activeProfileName)
+    end
 
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)

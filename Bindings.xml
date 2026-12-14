@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="QUICKROLL_ADDITEM" header="BINDING_HEADER_QUICKROLL">
+        QuickRoll_AddHoveredItemKey()
+    </Binding>
+</Bindings>
