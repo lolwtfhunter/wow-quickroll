@@ -319,18 +319,19 @@ local function SlotHasQuickRollRule(slot)
     return false, ("no override or rarity rule for itemID %d (quality %s)"):format(itemID, tostring(quality))
 end
 
--- Some servers/clients may reuse a different StaticPopupDialogs key for
--- this exact popup - matching on the dialog's own template text (rather
--- than only the literal "LOOT_BIND" key Blizzard uses by default) means
--- this still catches it even if the key name ever turns out to differ.
-local function IsBindLootPopup(which)
-    if which == "LOOT_BIND" then return true end
-    local info = StaticPopupDialogs[which]
-    return info and info.text and info.text:find("will bind it to you", 1, true) ~= nil
+-- Blizzard shows a near-identically-worded "will bind it to you" popup for
+-- EQUIPPING a bind-on-equip item from your bags (key "EQUIP_BIND"), separate
+-- from the loot one (key "LOOT_BIND") this feature is meant for. A text-based
+-- fallback match previously caught the equip popup too, and since its `data`
+-- isn't a loot slot number, passing it to GetLootSlotLink threw a hard error
+-- (seen in-game: "QuickRoll.lua:303: Usage: GetLootSlotLink(slot)") - so this
+-- only matches the exact loot key now, and checks the argument type too.
+local function IsBindLootPopup(which, data)
+    return which == "LOOT_BIND" and type(data) == "number"
 end
 
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
-    if not IsBindLootPopup(which) or not data then return end
+    if not IsBindLootPopup(which, data) then return end
 
     local hasRule, reason = SlotHasQuickRollRule(data)
     if db.autoConfirmBind or hasRule then
@@ -456,6 +457,14 @@ local function GetItemIDFromInput(input)
 
     local numericID = tonumber(input)
     if numericID then return numericID end
+
+    -- Resolve by name via the client's local item cache - works for any
+    -- item the player has already seen once (tooltip, bags, vendor, etc.),
+    -- since that's the only way the client even knows the name exists.
+    local _, link = GetItemInfo(input)
+    if link then
+        return tonumber(link:match("item:(%d+)"))
+    end
 
     return nil
 end
@@ -716,7 +725,7 @@ local function BuildOptionsPanel()
 
     local addLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     addLabel:SetPoint("BOTTOMLEFT", addBox, "TOPLEFT", 0, 2)
-    addLabel:SetText("Paste an item link or type an item ID, then Enter:")
+    addLabel:SetText("Paste an item link, or type an item name/ID, then Enter:")
 
     local listFrame = CreateFrame("Frame", nil, panel, "BackdropTemplate")
     listFrame:SetSize(280, 180)
@@ -738,10 +747,13 @@ local function BuildOptionsPanel()
     listScroll:SetScrollChild(listContent)
 
     addBox:SetScript("OnEnterPressed", function(self)
-        local itemID = GetItemIDFromInput(self:GetText())
+        local text = self:GetText()
+        local itemID = GetItemIDFromInput(text)
         if itemID then
             profile.itemOverrides[itemID] = profile.itemOverrides[itemID] or "greed"
             RefreshItemList(listContent)
+        elseif text and text:trim() ~= "" and not tonumber(text) and not text:match("item:%d+") then
+            print(PREFIX .. ("Don't recognize \"%s\" - it needs to have shown up in a tooltip, bags, or vendor at least once this session."):format(text))
         end
         self:SetText("")
         self:ClearFocus()
@@ -779,4 +791,18 @@ end
 
 BuildOptionsPanel()
 
-print(PREFIX .. "Loaded. Type /qr to open settings.")
+local function SummarizeLoadedState()
+    local parts = {}
+    for _, quality in ipairs(QUALITY_ORDER) do
+        local rule = profile.raritySettings[quality]
+        if rule and rule ~= "off" then
+            table.insert(parts, ("%s=%s"):format(QUALITY_LABEL[quality]:match("^%a+"), ROLL_LABEL[rule]))
+        end
+    end
+    local itemCount = 0
+    for _ in pairs(profile.itemOverrides) do itemCount = itemCount + 1 end
+    table.insert(parts, itemCount .. " item override(s)")
+    return table.concat(parts, ", ")
+end
+
+print(PREFIX .. ("Loaded. Profile \"%s\": %s. Type /qr to open settings."):format(activeProfileName, SummarizeLoadedState()))
