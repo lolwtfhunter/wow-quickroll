@@ -285,13 +285,27 @@ end)
 --  roll itself, shown when actually looting a BoP item. Optional bypass.
 -------------------------------------------------------------------------------
 
--- Intercepting at StaticPopup_Show itself (rather than listening for our
--- own LOOT_BIND_CONFIRM event alongside Blizzard's default UI) sidesteps
--- any event-ordering race between the two listeners - this fires exactly
--- once, synchronously, for the exact popup Blizzard itself is about to
--- show, with the real slot already available as its own `data` argument.
--- A race here previously left the native popup sitting on screen (looking
--- like it was "blocking" everything) even though the setting was on.
+-- Intercepting at StaticPopup_Show itself (rather than ACTING on our own
+-- LOOT_BIND_CONFIRM event alongside Blizzard's default UI) sidesteps any
+-- event-ordering race between the two listeners - this fires exactly once,
+-- synchronously, for the exact popup Blizzard itself is about to show, with
+-- the real slot already available as its own `data` argument. A race here
+-- previously left the native popup sitting on screen (looking like it was
+-- "blocking" everything) even though the setting was on.
+--
+-- LOOT_BIND_CONFIRM is still listened for below, but only to RECORD which
+-- slot Blizzard itself says needs a bind confirmation right now - a
+-- corroborating signal for the loot-state fallback further down, not a
+-- second trigger path, so the race avoided above can't come back.
+local lastBindConfirmSlot, lastBindConfirmTime
+do
+    local watcher = CreateFrame("Frame")
+    watcher:RegisterEvent("LOOT_BIND_CONFIRM")
+    watcher:SetScript("OnEvent", function(_, _, slot)
+        lastBindConfirmSlot = slot
+        lastBindConfirmTime = GetTime()
+    end)
+end
 
 -- An item QuickRoll already has a rule for (a rarity rule, or a specific
 -- override - including one just set via an "Always" click) has already had
@@ -331,34 +345,65 @@ end
 -- This client ("Forever") has already shown other nonstandard API behavior
 -- (GetRealmName() returning "" instead of nil, handled in CharKey above) -
 -- its loot-bind popup may not actually be registered under the key
--- "LOOT_BIND" at all. Rather than trust that key name alone (which would
--- silently never match here, matching the reported symptom: the popup
--- shows, the option is on, and nothing happens), this also matches any
--- popup whose own registered template text mentions "bind it to you" -
--- still gated on `data` being a real numeric loot slot, so it still can't
--- ever be fooled into treating EQUIP_BIND (non-numeric data) as a loot
--- confirmation.
+-- "LOOT_BIND" at all, and a real case (Frayed Abomination Stitching) showed
+-- the template-text fallback below ALSO failing to match, even though the
+-- popup's wording was the standard "will bind it to you" - most likely
+-- because this server's version of that dialog sets its `.text` field to a
+-- function (computed per-call) rather than a plain string, which the text
+-- fallback can't read without knowing that function's own call signature.
+--
+-- Final fallback: corroborated by Blizzard's own LOOT_BIND_CONFIRM event
+-- (see the watcher above), not just "data looks like a plausible loot slot
+-- number." An earlier version of this fallback only checked that `data`
+-- fell within 1..GetNumLootItems() while the loot window was open - too
+-- loose: loot windows commonly only have a handful of slots, so an entirely
+-- unrelated StaticPopup_Show (a delete-item confirmation, a trade/mail
+-- popup, anything else that happens to fire mid-loot with a small numeric
+-- `data` of its own) could coincidentally land in that same tiny range and
+-- get silently treated as a loot-bind confirmation - which would hide that
+-- unrelated popup and call ConfirmLootSlot on the wrong slot. Requiring
+-- `data` to match the EXACT slot LOOT_BIND_CONFIRM just reported, and
+-- within a couple seconds of it, is a far more specific signal: Blizzard
+-- itself is the one saying "this slot needs a bind confirmation," not an
+-- inferred coincidence.
 local function IsBindLootPopup(which, data)
     if type(data) ~= "number" then return false end
-    if which == "LOOT_BIND" then return true end
+    if which == "LOOT_BIND" then return "key" end
     local def = StaticPopupDialogs[which]
     local text = def and def.text
-    return text ~= nil and tostring(text):lower():find("bind it to you", 1, true) ~= nil
+    if type(text) == "string" and text:lower():find("bind it to you", 1, true) then
+        return "text"
+    end
+    if lastBindConfirmSlot == data and lastBindConfirmTime and (GetTime() - lastBindConfirmTime) < 2 then
+        return "loot-bind-event"
+    end
+    return false
 end
+-- Two residual edge cases, both acceptable: (1) if Blizzard's own loot UI's
+-- LOOT_BIND_CONFIRM handler happens to run before this file's watcher frame
+-- (registration/load-order dependent), StaticPopup_Show could fire before
+-- lastBindConfirmTime is set for this slot - fails open/safe, just doesn't
+-- auto-confirm that one time, same as if the setting were off. (2) looting
+-- two items within 2 seconds where the second one reuses the exact same
+-- slot index as the first's now-resolved bind confirmation could in theory
+-- coincidentally match - narrow (needs same slot number reused, an
+-- unrelated popup with that same numeric `data`, within the 2s window) and
+-- far tighter than the loose range check this replaced.
 
 -- One-time-per-key diagnostic: if this client's loot-bind popup is only
--- ever caught via the text fallback above (never the "LOOT_BIND" key
--- itself), print the real key once so it can be hardcoded as a second
--- known-good key going forward instead of relying on the text match alone
+-- ever caught via a fallback (never the "LOOT_BIND" key itself), print the
+-- real key and which fallback caught it once, so it can be hardcoded as a
+-- second known-good key going forward instead of relying on a fallback
 -- every time.
 local seenBindPopupKeys = {}
 
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
-    if not IsBindLootPopup(which, data) then return end
+    local matchedVia = IsBindLootPopup(which, data)
+    if not matchedVia then return end
 
-    if which ~= "LOOT_BIND" and not seenBindPopupKeys[which] then
+    if matchedVia ~= "key" and not seenBindPopupKeys[which] then
         seenBindPopupKeys[which] = true
-        print(PREFIX .. ("Loot-bind confirmation uses popup key '%s' on this client (not 'LOOT_BIND') - matched by its wording instead."):format(which))
+        print(PREFIX .. ("Loot-bind confirmation uses popup key '%s' on this client (not 'LOOT_BIND') - matched via %s instead."):format(which, matchedVia))
     end
 
     local hasRule, reason = SlotHasQuickRollRule(data)
