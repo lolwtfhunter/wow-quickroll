@@ -324,14 +324,42 @@ end
 -- from the loot one (key "LOOT_BIND") this feature is meant for. A text-based
 -- fallback match previously caught the equip popup too, and since its `data`
 -- isn't a loot slot number, passing it to GetLootSlotLink threw a hard error
--- (seen in-game: "QuickRoll.lua:303: Usage: GetLootSlotLink(slot)") - so this
--- only matches the exact loot key now, and checks the argument type too.
+-- (seen in-game: "QuickRoll.lua:303: Usage: GetLootSlotLink(slot)") - so the
+-- numeric-`data` check below is the real safeguard against ever acting on
+-- that popup, not the literal key name.
+--
+-- This client ("Forever") has already shown other nonstandard API behavior
+-- (GetRealmName() returning "" instead of nil, handled in CharKey above) -
+-- its loot-bind popup may not actually be registered under the key
+-- "LOOT_BIND" at all. Rather than trust that key name alone (which would
+-- silently never match here, matching the reported symptom: the popup
+-- shows, the option is on, and nothing happens), this also matches any
+-- popup whose own registered template text mentions "bind it to you" -
+-- still gated on `data` being a real numeric loot slot, so it still can't
+-- ever be fooled into treating EQUIP_BIND (non-numeric data) as a loot
+-- confirmation.
 local function IsBindLootPopup(which, data)
-    return which == "LOOT_BIND" and type(data) == "number"
+    if type(data) ~= "number" then return false end
+    if which == "LOOT_BIND" then return true end
+    local def = StaticPopupDialogs[which]
+    local text = def and def.text
+    return text ~= nil and tostring(text):lower():find("bind it to you", 1, true) ~= nil
 end
+
+-- One-time-per-key diagnostic: if this client's loot-bind popup is only
+-- ever caught via the text fallback above (never the "LOOT_BIND" key
+-- itself), print the real key once so it can be hardcoded as a second
+-- known-good key going forward instead of relying on the text match alone
+-- every time.
+local seenBindPopupKeys = {}
 
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
     if not IsBindLootPopup(which, data) then return end
+
+    if which ~= "LOOT_BIND" and not seenBindPopupKeys[which] then
+        seenBindPopupKeys[which] = true
+        print(PREFIX .. ("Loot-bind confirmation uses popup key '%s' on this client (not 'LOOT_BIND') - matched by its wording instead."):format(which))
+    end
 
     local hasRule, reason = SlotHasQuickRollRule(data)
     if db.autoConfirmBind or hasRule then
