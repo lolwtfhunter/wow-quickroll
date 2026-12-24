@@ -14,6 +14,17 @@ local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
 local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
+-- QuickRollDB_Restore.lua (a symlink to the live save file, listed in the
+-- .toc before this file - see CLAUDE.md "SavedVariables never restored"
+-- for why) sets this global directly as plain Lua, working around a
+-- confirmed WoW Forever client bug where the native SavedVariables restore
+-- step never runs. Defensive guard, not expected in normal operation: if
+-- that file were ever read mid-write (a real, if rare, risk of depending on
+-- a live, actively-overwritten file instead of Blizzard's own buffered
+-- restore) and ended up setting QuickRollDB to something other than a
+-- table, fall back to a fresh one instead of erroring on the very first
+-- `d.enabled` index below.
+if type(QuickRollDB) ~= "table" then QuickRollDB = {} end
 QuickRollDB = QuickRollDB or {}
 
 -------------------------------------------------------------------------------
@@ -754,8 +765,22 @@ local function BuildOptionsPanel()
         print(PREFIX .. ("'%s' is now the default profile for new characters."):format(activeProfileName))
     end)
 
+    -- One-time reminder that this profile is shared account-wide, not just
+    -- a per-character thing, since every control below writes directly into
+    -- the active profile the instant it's changed - no "unsaved changes"/
+    -- new-profile prompt exists anywhere in this addon (deliberately not
+    -- built - see CLAUDE.md's UX writeup on why not). This is the smaller,
+    -- lower-friction fix for the same worry that proposal was meant to
+    -- solve: a player editing "Default" not realizing other characters
+    -- assigned to it see the change too.
+    local profileShareHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    profileShareHelp:SetPoint("TOPLEFT", profileDropdown, "BOTTOMLEFT", -16, -10)
+    profileShareHelp:SetWidth(480)
+    profileShareHelp:SetJustifyH("LEFT")
+    profileShareHelp:SetText("Changes below apply immediately to every character currently assigned to this profile, not just this one - click New and switch to it if you want this character's own separate settings.")
+
     local rarityHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    rarityHeader:SetPoint("TOPLEFT", profileDropdown, "BOTTOMLEFT", 16, -16)
+    rarityHeader:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", 16, -16)
     rarityHeader:SetText("By rarity:")
 
     local anchor = rarityHeader

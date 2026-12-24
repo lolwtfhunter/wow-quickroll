@@ -2,7 +2,8 @@
 ## Title: QuickRoll
 ## Notes: Auto Need/Greed/Pass on loot rolls, by item rarity or specific item.
 ## Author: biggsir
-## Version: 1.2
+## Version: 1.4
 ## SavedVariables: QuickRollDB
+QuickRollDB_Restore.lua
 QuickRoll.lua
 Bindings.xml
