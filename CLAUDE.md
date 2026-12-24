@@ -237,6 +237,56 @@ already correct before the rename).
   else's data (or a future fresh case), not required for this specific
   carry-forward.
 
+## UPDATE 2026-12-24: the rename (v1.5) proved the save mechanism freezes a
+## snapshot by TABLE IDENTITY, not just "restore never runs" - v1.6 fixes it
+
+**The rename test gave a clean, decisive result**: after it, `autoConfirmBind`
+and the full profile structure correctly loaded on login (confirmed via
+both the in-game checkbox state and the `PLAYER_ENTERING_WORLD` diagnostic
+print) - the restore mechanism genuinely works. But a full session's worth
+of NEW changes (a newly-created profile, further settings changes) came
+back, after a genuine full Exit Game + relaunch, **byte-for-byte identical**
+to the pre-session seed - as if nothing done that session was ever looked
+at again at save time. This ruled out "restore specifically is broken" as
+the complete picture and pointed at something more specific: this client's
+SAVE mechanism appears to stay bound to whatever TABLE OBJECT it originally
+created for this addon's SavedVariables global before any file ran -
+reassigning the global (`QuickRollSettingsDB = {...}`, what the v1.4/v1.5
+restore symlink does) creates a brand-new table our own code sees and uses
+correctly all session, but orphans the ORIGINAL object the client is
+actually bound to save - so nothing written to the new table, ever, makes
+it to disk, no matter how long the session or how many changes.
+
+**v1.6 fix: capture the original table, then merge into it instead of
+replacing it.** Two new tiny files bracket the existing restore symlink in
+the `.toc`'s load order:
+1. `QuickRollCapture.lua` (new, first in the `.toc`) - stashes whatever
+   `QuickRollSettingsDB` already is (the client's own pre-created table)
+   into `_QuickRollOriginalTable`, before anything reassigns it.
+2. `QuickRollSettingsDB_Restore.lua` (unchanged, the existing symlink to
+   the live save file) - still reassigns the global to a new table holding
+   the real saved data, exactly as before.
+3. `QuickRollMerge.lua` (new, runs right after the symlink, before
+   `QuickRoll.lua`) - copies every key from that new table into
+   `_QuickRollOriginalTable` (an in-place mutation, not a reassignment),
+   then points `QuickRollSettingsDB` back at that same original object.
+   From this point on, the global IS the client's own original table,
+   now correctly populated - so whichever object the client's save
+   mechanism is bound to and whatever `QuickRoll.lua`'s own code reads/
+   writes for the rest of the session are the same object, closing the
+   gap the rename test exposed.
+
+**Not yet confirmed working** - ship this, deploy, and get a real post-fix
+test (make a change, full Exit Game, relaunch, verify the change survived)
+before considering this resolved. If `_QuickRollOriginalTable` turns out to
+be nil/not-a-table at merge time (e.g. if this client doesn't actually
+pre-create an empty table for a declared SavedVariables global the way
+assumed here), `QuickRollMerge.lua`'s own `type(...) == "table"` guard
+makes it a safe no-op rather than an error - worth checking for that
+specific case if this still doesn't resolve it, since it would mean the
+whole "original table identity" theory needs rethinking, not just more
+tuning of this same approach.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

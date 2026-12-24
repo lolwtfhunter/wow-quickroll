@@ -1,0 +1,22 @@
+-- Part 1 of the SavedVariables persistence workaround - see CLAUDE.md
+-- "SavedVariables never restored" and the later "save mechanism freezes a
+-- snapshot" update. Listed FIRST in the .toc, before the restore symlink.
+--
+-- Theory this tests: this client's SAVE mechanism may still be bound to
+-- whatever TABLE OBJECT it originally created for QuickRollSettingsDB
+-- before any addon file ran (standard behavior: the client pre-creates an
+-- empty table for any declared SavedVariables global). If our own restore
+-- step REASSIGNS the global to a brand-new table (`QuickRollSettingsDB =
+-- {...}`), our own code sees the new table fine, but the client's internal
+-- "this is the table to save" reference may still point at the original,
+-- now-orphaned one - meaning whatever we do afterward never gets saved,
+-- regardless of whether it's a fresh table or an in-place mutation of the
+-- NEW one. Confirmed as a real, reproducible symptom: an entire session's
+-- changes (a new profile, a toggled checkbox) came back byte-for-byte
+-- identical to a prior seed after a full Exit Game + relaunch, as if
+-- nothing written during that session was ever looked at again.
+--
+-- This file just captures whatever QuickRollSettingsDB already IS right
+-- now (the client's own pre-created table, or nil/empty on a genuinely
+-- fresh install) into a plain global, before anything reassigns it.
+_QuickRollOriginalTable = QuickRollSettingsDB

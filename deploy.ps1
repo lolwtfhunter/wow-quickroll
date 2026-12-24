@@ -5,6 +5,8 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
 $files = @(
     "QuickRoll.toc",
+    "QuickRollCapture.lua",
+    "QuickRollMerge.lua",
     "QuickRoll.lua",
     "Bindings.xml"
 )

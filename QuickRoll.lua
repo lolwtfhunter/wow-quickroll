@@ -14,16 +14,21 @@ local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
 local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
--- QuickRollSettingsDB_Restore.lua (a symlink to the live save file, listed in the
--- .toc before this file - see CLAUDE.md "SavedVariables never restored"
--- for why) sets this global directly as plain Lua, working around a
--- confirmed WoW Forever client bug where the native SavedVariables restore
--- step never runs. Defensive guard, not expected in normal operation: if
--- that file were ever read mid-write (a real, if rare, risk of depending on
--- a live, actively-overwritten file instead of Blizzard's own buffered
--- restore) and ended up setting QuickRollSettingsDB to something other than a
--- table, fall back to a fresh one instead of erroring on the very first
--- `d.enabled` index below.
+-- Three files run before this one (QuickRollCapture.lua,
+-- QuickRollSettingsDB_Restore.lua - a symlink to the live save file -, then
+-- QuickRollMerge.lua), working around a confirmed WoW Forever client bug
+-- where SavedVariables are never restored natively AND the save mechanism
+-- appears bound to whatever table object it originally created, ignoring
+-- any later reassignment - see CLAUDE.md "SavedVariables never restored"
+-- and the later "save mechanism freezes a snapshot" update for the full
+-- mechanism. By the time this line runs, QuickRollSettingsDB should be the
+-- client's own original table object, now populated with the real saved
+-- data. Defensive guard, not expected in normal operation: if the live save
+-- file were ever read mid-write (a real, if rare, risk of depending on a
+-- live, actively-overwritten file instead of Blizzard's own buffered
+-- restore) and ended up setting it to something other than a table, fall
+-- back to a fresh one instead of erroring on the very first `d.enabled`
+-- index below.
 if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
 QuickRollSettingsDB = QuickRollSettingsDB or {}
 
@@ -37,8 +42,17 @@ QuickRollSettingsDB = QuickRollSettingsDB or {}
 -- or this migration already ran a prior session) but the old global has
 -- real content, copy it over wholesale - it's the exact same shape either
 -- way, just a renamed container.
+-- Copies keys IN PLACE rather than reassigning QuickRollSettingsDB to the
+-- QuickRollDB table object - a plain reassignment here would reintroduce
+-- the exact table-identity bug QuickRollCapture.lua/QuickRollMerge.lua
+-- (above) exist to fix: by this point QuickRollSettingsDB may already be
+-- the client's own original, save-bound table object, and swapping it out
+-- for a different one would silently orphan it again, this time via the
+-- migration path instead of the restore path.
 if type(QuickRollDB) == "table" and next(QuickRollDB) ~= nil and next(QuickRollSettingsDB) == nil then
-    QuickRollSettingsDB = QuickRollDB
+    for k, v in pairs(QuickRollDB) do
+        QuickRollSettingsDB[k] = v
+    end
     print("|cff33ff99QuickRoll:|r migrated your existing settings from the old save format - nothing should have changed, but let us know if something looks off.")
 end
 

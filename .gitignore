@@ -5,3 +5,4 @@ dist/
 # OS/editor cruft
 .DS_Store
 Thumbs.db
+.frames/
