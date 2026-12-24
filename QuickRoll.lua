@@ -14,22 +14,37 @@ local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
 local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
--- QuickRollDB_Restore.lua (a symlink to the live save file, listed in the
+-- QuickRollSettingsDB_Restore.lua (a symlink to the live save file, listed in the
 -- .toc before this file - see CLAUDE.md "SavedVariables never restored"
 -- for why) sets this global directly as plain Lua, working around a
 -- confirmed WoW Forever client bug where the native SavedVariables restore
 -- step never runs. Defensive guard, not expected in normal operation: if
 -- that file were ever read mid-write (a real, if rare, risk of depending on
 -- a live, actively-overwritten file instead of Blizzard's own buffered
--- restore) and ended up setting QuickRollDB to something other than a
+-- restore) and ended up setting QuickRollSettingsDB to something other than a
 -- table, fall back to a fresh one instead of erroring on the very first
 -- `d.enabled` index below.
-if type(QuickRollDB) ~= "table" then QuickRollDB = {} end
-QuickRollDB = QuickRollDB or {}
+if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
+QuickRollSettingsDB = QuickRollSettingsDB or {}
+
+-- One-time migration (2026-12-23 rename, QuickRollDB -> QuickRollSettingsDB -
+-- part of the SavedVariables-persistence investigation, see CLAUDE.md): a
+-- player who already has real data under the OLD global name must not
+-- silently lose it just because the variable it lives under changed name -
+-- same "never discard user data" rule this project already follows for the
+-- raritySettings/itemOverrides flat-to-profile migration below. Only runs
+-- once: if QuickRollSettingsDB is still completely empty (a fresh install,
+-- or this migration already ran a prior session) but the old global has
+-- real content, copy it over wholesale - it's the exact same shape either
+-- way, just a renamed container.
+if type(QuickRollDB) == "table" and next(QuickRollDB) ~= nil and next(QuickRollSettingsDB) == nil then
+    QuickRollSettingsDB = QuickRollDB
+    print("|cff33ff99QuickRoll:|r migrated your existing settings from the old save format - nothing should have changed, but let us know if something looks off.")
+end
 
 -------------------------------------------------------------------------------
 --  Profiles: one named settings bundle per profile, assignable per character.
---  QuickRollDB itself is account-wide, so every profile/assignment already
+--  QuickRollSettingsDB itself is account-wide, so every profile/assignment already
 --  lives in the same place on disk this client syncs across computers (if
 --  anything syncs it at all) - no separate cross-computer mechanism needed.
 -------------------------------------------------------------------------------
@@ -48,7 +63,7 @@ local function CharKey()
 end
 
 local function EnsureDB()
-    local d = QuickRollDB
+    local d = QuickRollSettingsDB
     if d.enabled == nil then d.enabled = true end
     if d.promptOnUnhandledRoll == nil then d.promptOnUnhandledRoll = true end
     if d.autoConfirmBind == nil then d.autoConfirmBind = false end
@@ -57,7 +72,7 @@ local function EnsureDB()
     d.defaultProfile = d.defaultProfile or "Default"
 
     -- One-time migration: the very first version of this addon stored
-    -- raritySettings/itemOverrides flat on QuickRollDB, before profiles
+    -- raritySettings/itemOverrides flat on QuickRollSettingsDB, before profiles
     -- existed.
     if d.raritySettings or d.itemOverrides then
         local p = d.profiles[d.defaultProfile] or {}
@@ -78,6 +93,23 @@ local function EnsureDB()
 end
 
 local db = EnsureDB()
+
+-- Temporary, readable-in-game diagnostic (not written to SavedVariables
+-- this time) for the restore-fix investigation - prints once, on
+-- PLAYER_ENTERING_WORLD (so it's visible in chat without needing to log
+-- out first), showing exactly what EnsureDB() produced THIS session from
+-- whatever QuickRollSettingsDB_Restore.lua loaded. Remove once resolved.
+do
+    local f = CreateFrame("Frame")
+    f:RegisterEvent("PLAYER_ENTERING_WORLD")
+    f:SetScript("OnEvent", function(self)
+        self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+        print(PREFIX .. ("[debug] after EnsureDB(): autoConfirmBind=%s promptOnUnhandledRoll=%s profiles=%s charProfile=%s defaultProfile=%s legacy_raritySettings=%s legacy_itemOverrides=%s debugLogoutSnapshot=%s"):format(
+            tostring(db.autoConfirmBind), tostring(db.promptOnUnhandledRoll), tostring(db.profiles ~= nil),
+            tostring(db.charProfile ~= nil), tostring(db.defaultProfile), tostring(db.raritySettings ~= nil),
+            tostring(db.itemOverrides ~= nil), tostring(db.debugLogoutSnapshot)))
+    end)
+end
 
 local function EnsureProfile(name)
     db.profiles[name] = db.profiles[name] or {}

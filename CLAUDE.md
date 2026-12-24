@@ -168,7 +168,7 @@ save file yet will warn and skip creating the link until after the first
 save - re-run `deploy.ps1` once after that first logout).
 
 **If this regresses or a similar report comes back for a different field/
-setting**: don't re-litigate from scratch - re-verify `QuickRollDB_Restore.lua`
+setting**: don't re-litigate from scratch - re-verify `QuickRollSettingsDB_Restore.lua`
 still exists as a real symlink in the installed `AddOns\QuickRoll\` folder,
 still points at the correct account's live save file, and is still listed
 *before* `QuickRoll.lua` in the `.toc`. If `ForeverSVFix`'s own README ever
@@ -176,6 +176,66 @@ confirms Blizzard fixed this client-side (it hints this was fixed upstream
 on some clients already), this whole workaround could eventually be
 removed - but as of 2026-12-23, confirmed still present on this client,
 so don't remove it preemptively without re-testing.
+
+## UPDATE 2026-12-23 (later same day): the restore fix above only solved
+## HALF the problem - new session changes still didn't survive a relaunch
+
+After the restore fix shipped (v1.4), existing/already-migrated data (the
+`raritySettings` the player had set before) correctly carried across a
+relaunch - but two NEW changes made in-session did not: a freshly-created
+profile ("60", created on Gibraltar-Tanks) vanished entirely on next login
+(only "Default" remained, on both Gibraltar-Tanks and Talon-Stormshot), and
+toggling "Auto-confirm will bind loot prompts" on kept coming back
+unchecked. A readable in-game diagnostic (`PLAYER_ENTERING_WORLD` print,
+not written to SavedVariables - temporary, same spirit as the removed
+`PLAYER_LOGOUT` one) showed something stranger than "restore doesn't run":
+the actual file on disk kept being rewritten with a byte-identical, frozen
+snapshot of `QuickRollDB` - including a stale `debugLogoutSnapshot` string
+field from code that no longer exists anywhere in the current file - no
+matter how many times the live file was manually reset to clean content
+first. Established via direct evidence, not guesswork: the WTF-path file's
+own mtime was confirmed to update on every real exit (so *something* was
+genuinely writing), yet the content written was always this exact frozen
+table, never reflecting whatever was actually different that session (a
+new profile, a toggled checkbox) - and Drive sync was independently ruled
+out again for this specific round (confirmed `QuickRoll.lua` was still a
+plain, non-symlinked local file throughout, and the Drive-side copy and
+`AutoHeal-*.log` both showed no relevant activity).
+
+**v1.5: renamed the SavedVariables global itself, `QuickRollDB` ->
+`QuickRollSettingsDB`, as a diagnostic experiment (user-approved) to test
+whether whatever's "stuck" is keyed to the old variable name specifically.**
+Important caveat going in, not fully resolved by this alone: the
+**SavedVariables FILE on disk is named after the addon/folder
+("QuickRoll.lua"), not the Lua global it declares** - so if the client's
+actual bug is keyed to addon/file identity rather than variable name, this
+rename may not be sufficient by itself, and the next escalation would be
+renaming the whole addon (folder + `.toc` name), not just the variable
+inside it. Treat this rename as one data point in an ongoing experiment,
+not a confirmed fix, until a real post-rename relaunch test comes back
+clean for something NEW changed that same session (not just data that was
+already correct before the rename).
+- `QuickRollDB_Restore.lua` renamed to `QuickRollSettingsDB_Restore.lua`
+  throughout (`.toc`, `deploy.ps1`) for clarity - purely cosmetic, doesn't
+  affect the mechanism itself.
+- `deploy.ps1` now removes the old-named symlink if still present from a
+  prior deploy, before creating the new one - avoids a dangling file in
+  the addon folder that nothing in the current `.toc` references.
+- **Added an explicit one-time migration** (`regression-guardian` caught
+  this as a real gap before it shipped - the rename alone would have
+  silently discarded any real data still living under the old `QuickRollDB`
+  name, with no trace, violating this project's own "never discard user
+  data" rule): if `QuickRollSettingsDB` is empty but `QuickRollDB` (loaded
+  under the restore mechanism's own key, since the live file may still use
+  the old name) has real content, copy it over wholesale once, with a
+  one-time chat print confirming it happened.
+- This machine's own live save file was manually re-seeded under the new
+  name directly (carrying forward the known-good `raritySettings`, plus
+  `autoConfirmBind = true` and both characters' profile assignment) rather
+  than relying on the automatic migration path, since the exact account/
+  realm state was already known - the migration code above is for anyone
+  else's data (or a future fresh case), not required for this specific
+  carry-forward.
 
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
