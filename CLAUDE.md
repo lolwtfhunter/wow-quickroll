@@ -329,18 +329,91 @@ directly observed in this investigation (the file read clean when
 checked) - it's a plausible mechanism consistent with "resets, but not
 every time, and self-resolves," not a confirmed root cause.
 
-**Next diagnostic step, not yet done**: isolate Google Drive from the
-equation entirely for one clean test cycle - temporarily point the
-addon's restore symlink at a genuinely local (non-Drive-synced) copy of
-the save file instead of the `My Drive\WowSync\...` path, then run the
-same "make a change, full Exit Game, relaunch, verify" cycle v1.6 itself
-still hasn't had a clean confirmed pass on. If it holds reliably with
-Drive out of the loop, that's strong evidence Drive sync (not the table-
-identity fix) is the remaining variable; if it STILL resets, the v1.6 fix
-itself needs to be revisited, not the sync setup. Don't reintroduce the
-Drive symlink until this isolated test has actually run - testing with
-both variables present at once (as happened this time) makes a reset
-impossible to attribute to one cause over the other.
+**Isolation test result: Drive sync was ruled out too.** The restore
+symlink was repointed at a genuinely local (non-Drive) copy of the save
+file, and the full "make a change (Green rarity: Greed -> Off), full Exit
+Game, relaunch, verify" cycle was run cleanly, confirmed via a screen
+recording. **The change still did not survive** - the file written at
+exit held the OLD pre-change value, identical to the pre-session seed,
+exactly as before. This ruled out Google Drive sync as a contributing
+cause (on top of ruling it out as the SOLE cause earlier) and confirmed
+the persistence failure is real and reproducible with every external
+sync variable removed from the equation.
+
+The recording also revealed something new: on exit, the client doesn't
+write THROUGH the addon-folder restore symlink at all - it deletes
+whatever sits at the WTF-level SavedVariables path (symlink or not) and
+writes a brand-new plain file there. The local copy the symlink had
+pointed at was never touched; the new file written at the WTF path held
+the stale, pre-change content. This is consistent with (but doesn't by
+itself prove) the file being rewritten from some snapshot other than the
+live in-session table.
+
+## UPDATE 2026-12-25: course correction - the whole symlink/capture/merge
+## workaround was itself the cause, not a fix. Removed entirely.
+
+**The decisive piece of evidence**: the sibling project, AH QuickPost,
+uses ZERO workarounds of any kind for its own SavedVariables - just plain
+`## SavedVariables: <Name>` declarations in its `.toc`, native Blizzard
+restore/save, nothing symlinked inside its own AddOns folder. Its save
+file sits at the exact same `WTF\Account\...\SavedVariables\` path,
+**itself ALSO symlinked into the identical Google Drive `WowSync` folder**
+QuickRoll's was investigated against above - so this isn't even an
+apples-to-oranges comparison. AH QuickPost's settings (profiles, flagged
+items, duration/undercut values, everything) have persisted correctly
+across dozens of real relogs throughout this entire multi-day project,
+under IDENTICAL sync conditions to QuickRoll's. That is direct, strong,
+reproduced-many-times-over evidence that **this client's native
+SavedVariables restore/save mechanism works fine**, for a normal addon,
+Google Drive sync and all.
+
+This directly contradicts the premise the whole `QuickRollCapture.lua` /
+`QuickRollSettingsDB_Restore.lua` symlink / `QuickRollMerge.lua` trio (the
+entire v1.3-v1.6 saga above) was built on. Re-reading `ForeverSVFix`'s own
+documentation (the community project this theory originally cited)
+confirms its actual fix is ONLY the plain restore-symlink step - nothing
+about table identity, capture, or merge; that additional layer was
+QuickRoll's own later addition, invented mid-investigation when the first
+(symlink-only) attempt "didn't fully work," and never independently
+verified against a true no-workaround baseline before now.
+
+**The real likely mechanism, in hindsight**: introducing an addon-folder
+symlink (`QuickRollSettingsDB_Restore.lua`, listed as a normal `.toc` file)
+that points at the SAME physical file the native engine itself reads/
+writes for this addon's SavedVariables almost certainly interacted badly
+with - raced against, or got overwritten by - whatever the native engine
+does with that same file on its own schedule (which plain evidence now
+shows works correctly when left alone). The exact failure mode was never
+nailed down to the byte, and isn't worth chasing further now that the
+real fix (stop doing the thing that was never needed) is in hand.
+
+**Fix applied**: removed `QuickRollCapture.lua`, `QuickRollSettingsDB_Restore.lua`
+(and its generation logic in `deploy.ps1`), and `QuickRollMerge.lua`
+entirely. `QuickRoll.toc` now lists just `QuickRoll.lua` and `Bindings.xml`
+alongside a plain `## SavedVariables: QuickRollSettingsDB` - byte-for-byte
+the same pattern AH QuickPost already uses successfully. `QuickRoll.lua`'s
+own top-of-file guard is now just the ordinary `if type(QuickRollSettingsDB)
+~= "table" then QuickRollSettingsDB = {} end` defensive check every normal
+addon has, no identity-preservation dance.
+
+**Not yet confirmed working** - this is a strong, evidence-backed fix, not
+a guess, but it still needs the same real test the removed workaround
+never passed: make a change, full Exit Game, relaunch, verify it held.
+If THIS still fails even with zero addon-side workarounds and an identical
+setup to AH QuickPost's proven-working one, that would be a genuinely
+new, much stranger finding (something QuickRoll-specific beyond
+SavedVariables mechanics - worth checking its SavedVariables name/
+declaration for any typo or collision next, not another persistence
+workaround).
+
+**Lesson for next time, recorded in the shared plugin knowledge too**:
+when an addon-specific "client never restores SavedVariables" theory is
+suspected, check a DIFFERENT addon on the SAME account/client that uses
+ZERO workarounds first, before building one - if that other addon's
+settings already demonstrably persist fine, the client isn't broken, and
+the investigation should look at what's different about the addon
+reporting the problem, not add machinery to work around a client bug that
+may not exist.
 
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable

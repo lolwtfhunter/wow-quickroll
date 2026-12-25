@@ -14,41 +14,29 @@ local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
 local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
--- Three files run before this one (QuickRollCapture.lua,
--- QuickRollSettingsDB_Restore.lua - a symlink to the live save file -, then
--- QuickRollMerge.lua), working around a confirmed WoW Forever client bug
--- where SavedVariables are never restored natively AND the save mechanism
--- appears bound to whatever table object it originally created, ignoring
--- any later reassignment - see CLAUDE.md "SavedVariables never restored"
--- and the later "save mechanism freezes a snapshot" update for the full
--- mechanism. By the time this line runs, QuickRollSettingsDB should be the
--- client's own original table object, now populated with the real saved
--- data. Defensive guard, not expected in normal operation: if the live save
--- file were ever read mid-write (a real, if rare, risk of depending on a
--- live, actively-overwritten file instead of Blizzard's own buffered
--- restore) and ended up setting it to something other than a table, fall
--- back to a fresh one instead of erroring on the very first `d.enabled`
--- index below.
+-- Plain, native ## SavedVariables declaration, no workaround - see CLAUDE.md
+-- "course correction" entry (2026-12-25). An earlier multi-file symlink/
+-- capture/merge workaround (built on a theory that this client never
+-- restores SavedVariables natively) was REMOVED after the sibling project
+-- AH QuickPost - using zero workarounds, just a plain ## SavedVariables
+-- declaration - was confirmed to save and restore correctly across many
+-- real relogs. That proved the native mechanism works fine on this client;
+-- the workaround itself was the most likely cause of this addon's own
+-- persistence failures, not a fix for one. Defensive guard only, for the
+-- genuinely-fresh-install case where the global hasn't been created yet.
 if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
-QuickRollSettingsDB = QuickRollSettingsDB or {}
 
--- One-time migration (2026-12-23 rename, QuickRollDB -> QuickRollSettingsDB -
--- part of the SavedVariables-persistence investigation, see CLAUDE.md): a
--- player who already has real data under the OLD global name must not
+-- One-time migration (2026-12-23 rename, QuickRollDB -> QuickRollSettingsDB):
+-- a player who already has real data under the OLD global name must not
 -- silently lose it just because the variable it lives under changed name -
 -- same "never discard user data" rule this project already follows for the
 -- raritySettings/itemOverrides flat-to-profile migration below. Only runs
 -- once: if QuickRollSettingsDB is still completely empty (a fresh install,
 -- or this migration already ran a prior session) but the old global has
 -- real content, copy it over wholesale - it's the exact same shape either
--- way, just a renamed container.
--- Copies keys IN PLACE rather than reassigning QuickRollSettingsDB to the
--- QuickRollDB table object - a plain reassignment here would reintroduce
--- the exact table-identity bug QuickRollCapture.lua/QuickRollMerge.lua
--- (above) exist to fix: by this point QuickRollSettingsDB may already be
--- the client's own original, save-bound table object, and swapping it out
--- for a different one would silently orphan it again, this time via the
--- migration path instead of the restore path.
+-- way, just a renamed container. Copies keys IN PLACE rather than
+-- reassigning QuickRollSettingsDB to the QuickRollDB table object, so a
+-- live reference anything else already holds to it stays valid.
 if type(QuickRollDB) == "table" and next(QuickRollDB) ~= nil and next(QuickRollSettingsDB) == nil then
     for k, v in pairs(QuickRollDB) do
         QuickRollSettingsDB[k] = v
@@ -109,10 +97,11 @@ end
 local db = EnsureDB()
 
 -- Temporary, readable-in-game diagnostic (not written to SavedVariables
--- this time) for the restore-fix investigation - prints once, on
+-- this time) for the persistence investigation - prints once, on
 -- PLAYER_ENTERING_WORLD (so it's visible in chat without needing to log
 -- out first), showing exactly what EnsureDB() produced THIS session from
--- whatever QuickRollSettingsDB_Restore.lua loaded. Remove once resolved.
+-- native WoW SavedVariables restore. Remove once the v1.7 course-correction
+-- fix (see CLAUDE.md) is confirmed working across a real relog.
 do
     local f = CreateFrame("Frame")
     f:RegisterEvent("PLAYER_ENTERING_WORLD")
