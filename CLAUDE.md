@@ -287,6 +287,61 @@ specific case if this still doesn't resolve it, since it would mean the
 whole "original table identity" theory needs rethinking, not just more
 tuning of this same approach.
 
+## UPDATE 2026-12-24: a settings reset recurred after v1.6 shipped - a
+## SECOND, previously-unaccounted-for confound discovered (Google Drive
+## sync sitting directly on the SavedVariables file), not yet proven as
+## the cause, root cause still genuinely open
+
+User reported settings had changed again on a fresh login, after v1.6
+(the capture+merge fix above) was already deployed. Investigated by
+reading the live file directly off disk rather than guessing, per this
+project's own established diagnostic convention - **the file's actual
+on-disk content at the moment of this check matched what the user's own
+screenshot showed** (no entry for Blue/Rare in `raritySettings`, i.e.
+"Off" by default - not obviously corrupted or reverted to factory
+defaults), so this was NOT caught actively happening; whatever state
+produced the user's report had already resolved itself by inspection
+time.
+
+**New finding, independent of the v1.6 table-identity bug**: both
+`WTF\Account\...\SavedVariables\QuickRoll.lua` AND its `.bak` are
+themselves symlinks into a Google Drive-synced folder (`My Drive\
+WowSync\...`) - **this directly contradicts this file's own earlier entry
+("When debugging this, first rule out your own cross-machine sync setup
+... confirmed the affected file wasn't even symlinked into it")**. That
+symlink exists now, on this machine, today - either introduced after that
+earlier conclusion, or missed during that original check. Confirmed via
+the user directly: this sync is intentional (not an accident), and as of
+this check only this one machine had used WoW that session - so the
+classic multi-machine race (a stale cloud copy from a second device
+clobbering a fresh local write) is NOT the live mechanism here, at least
+not today.
+
+**What's still a real, unruled-out risk even on a single machine**:
+Google Drive Desktop's sync engine is not designed around a file that
+gets fully rewritten on every logout, and has documented rough edges with
+exactly that pattern - it can observe an in-progress/partial write as a
+"version" worth syncing, or lag flushing its own locally-cached copy back
+to disk before something else reads it again, producing a transient
+window where the file visible to WoW's next read doesn't yet reflect the
+latest real write, even with no second writer anywhere. This has NOT been
+directly observed in this investigation (the file read clean when
+checked) - it's a plausible mechanism consistent with "resets, but not
+every time, and self-resolves," not a confirmed root cause.
+
+**Next diagnostic step, not yet done**: isolate Google Drive from the
+equation entirely for one clean test cycle - temporarily point the
+addon's restore symlink at a genuinely local (non-Drive-synced) copy of
+the save file instead of the `My Drive\WowSync\...` path, then run the
+same "make a change, full Exit Game, relaunch, verify" cycle v1.6 itself
+still hasn't had a clean confirmed pass on. If it holds reliably with
+Drive out of the loop, that's strong evidence Drive sync (not the table-
+identity fix) is the remaining variable; if it STILL resets, the v1.6 fix
+itself needs to be revisited, not the sync setup. Don't reintroduce the
+Drive symlink until this isolated test has actually run - testing with
+both variables present at once (as happened this time) makes a reset
+impossible to attribute to one cause over the other.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
