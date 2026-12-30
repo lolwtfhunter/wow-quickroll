@@ -415,6 +415,119 @@ the investigation should look at what's different about the addon
 reporting the problem, not add machinery to work around a client bug that
 may not exist.
 
+## UPDATE 2026-12-30: v1.7 still wasn't confirmed working - switched the
+## whole profile/SavedVariables system to AceDB-3.0 instead of a v1.8
+## hand-rolled attempt
+
+The user reported settings were still resetting to defaults on relaunch
+after v1.7 (the "stop doing the symlink workaround" fix) - that fix was
+never actually confirmed clean before this report came in, so it's not
+proven v1.7 itself regressed; either way, seven versions (v1.1-v1.7) of
+hand-rolled profile/SavedVariables logic without a confirmed-clean
+persistence test is itself a signal worth acting on, separate from
+whatever the specific v1.7 bug turns out to be.
+
+Asked to investigate how other CurseForge addons solve this properly
+rather than attempt an eighth from-scratch fix. Several addons already
+installed on this exact account/client embed and rely on **AceDB-3.0**
+(minor version 40) for exactly this problem - profile-based settings,
+shared/swappable per character, account-wide SavedVariables storage:
+`BigWigs`, `GatherMate2`, `Questie`, `DeleteCheapestItem`, and
+`AtlasLootContinued` all ship their own copy of it in a `Libs/` folder.
+`DeleteCheapestItem` (via its `Profiles.lua`) is the closest real-world
+template in scope to QuickRoll - confirmed working, demonstrated via its
+own `LibStub("AceDB-3.0"):New(...)` / `:SetProfile` / `:GetProfiles` /
+`:DeleteProfile` / `:CopyProfile` / `:ResetProfile` / `RegisterCallback`
+usage, read directly from its installed copy rather than guessed from
+memory. A web search corroborated the basic API shape but turned up
+nothing AceDB-3.0-specific beyond what the embedded library's own
+source and real callers already showed firsthand - the installed,
+already-working copies were the stronger evidence here.
+
+**What changed**:
+- Vendored `Libs/LibStub/LibStub.lua`, `Libs/CallbackHandler-1.0/
+  CallbackHandler-1.0.lua`, and `Libs/AceDB-3.0/AceDB-3.0.lua` (copied
+  from `DeleteCheapestItem`'s own installed, working copies - standard
+  practice, every addon embeds its own copy of these, LibStub itself
+  exists specifically so multiple embedded copies coexist peacefully).
+  Listed in `QuickRoll.toc` before `QuickRoll.lua`. `deploy.ps1` now
+  copies the whole `Libs/` tree alongside the existing files.
+- `QuickRoll.lua`'s entire hand-rolled `EnsureDB`/`EnsureProfile`/
+  `GetActiveProfileName`/`CharKey` system (the thing that went through
+  v1.1-v1.7) is gone, replaced by `LibStub("AceDB-3.0"):New(
+  "QuickRollSettingsDB", defaults, true)`. `db` (now `aceDB.global`,
+  for the handful of account-wide, non-profile-specific flags:
+  `enabled`, `promptOnUnhandledRoll`, `autoConfirmBind`,
+  `defaultBindSet`) and `profile` (now `aceDB.profile`, the live active
+  profile's `raritySettings`/`itemOverrides` table) are kept as the same
+  upvalue names the rest of the file already reads/writes through, so
+  everything past the profile-management section itself
+  (`DecideRollChoice`, the bind-confirm bypass, the options panel's
+  rarity/item controls, the retroactive add-item hotkey) needed no
+  changes at all.
+- `activeProfileName` is now kept in sync via `aceDB:RegisterCallback`
+  on `OnProfileChanged`/`OnProfileCopied`/`OnProfileReset`, reassigning
+  both `profile` and `activeProfileName` and calling the existing
+  `RefreshOptionsUI()` - the same reassign-the-upvalue pattern the old
+  hand-rolled `SwitchProfile` used, just driven by AceDB's own callback
+  instead of a function this addon called directly.
+- `SwitchProfile(name)` is now a thin wrapper around `aceDB:SetProfile
+  (name)` (which auto-creates a profile on first use of a new name - no
+  separate "create" step needed) with the same name-length validation
+  AceDB itself would otherwise raise as a hard Lua error for.
+- `GetProfileNames()` wraps `aceDB:GetProfiles()` (sorted, to match the
+  old function's contract).
+- **Delete** had to be re-sequenced: AceDB's `:DeleteProfile` refuses to
+  delete the *active* profile (errors instead), but this UI always
+  deletes whichever profile is currently active (there's no separate
+  "pick a profile to delete" control) - so the delete handler now
+  switches to some other existing profile first, then deletes the old
+  one, rather than deleting first and switching after like the old
+  hand-rolled version did.
+- **Make Default** doesn't have a literal AceDB equivalent (new
+  characters always start on AceDB's own shared profile named
+  "Default" - that's what passing `true` as `:New()`'s 3rd argument
+  means) - kept the original feature by storing the player's choice in
+  `db.preferredDefaultProfile` (an ordinary account-wide `global` field,
+  nothing AceDB-specific) and checking it once, right after `:New()`
+  runs, specifically on a character's first-ever login (detected by
+  checking whether `QuickRollSettingsDB.profileKeys` already had an
+  entry for this character's AceDB-formatted key *before* `:New()` was
+  called) - redirecting that one character to the preferred profile
+  instead of leaving it on "Default".
+- **Migration**: a one-time block runs before `:New()`, triggered by
+  the old flat `enabled` field still being present (something AceDB
+  itself never writes there) - moves the old flat `enabled`/
+  `promptOnUnhandledRoll`/`autoConfirmBind`/`defaultBindSet` fields into
+  a `global` subtable (what AceDB expects), leaves the old `profiles`
+  table as-is (already the right per-profile shape AceDB wants), and
+  carries over *this specific character's* current profile assignment
+  by recomputing both the old key format (`"Name-Realm"`, via the same
+  `NonEmpty(GetRealmName())` guard this project's `CharKey()` always
+  used) and AceDB's own key format (`"Name - Realm"`, via
+  `UnitNameUnmodified`) and writing the old assignment under the new
+  key. Other characters not logged in during this migration fall back
+  to AceDB's own default ("Default") on their next login instead of
+  carrying their old assignment forward - an acceptable, one-time,
+  re-settable gap (just re-pick their profile once) rather than actual
+  data loss, since the profiles' own contents (every rarity rule and
+  item override) carry over in full regardless of this gap.
+- The temporary `[debug] after EnsureDB():` chat print from the v1.7
+  investigation is removed - it was reading fields (`debugLogoutSnapshot`
+  in particular) that don't exist in this system at all.
+- `.toc` bumped to v1.8.
+
+**Not yet confirmed working** - same caveat as every version before
+it: this needs a real "make a change, full Exit Game, relaunch, verify
+it held" test before calling it resolved. If it's *still* broken after
+switching to the same library several other already-working addons on
+this exact account rely on, that would be a significant new finding
+(something about this specific client genuinely breaking AceDB-3.0
+itself, not just QuickRoll's own code) worth raising on its own, since
+it would mean the client-side explanation ruled out in the 2026-12-25
+entry above needs to be revisited after all - don't assume that
+without a fresh failed test using this exact system, though.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

@@ -14,41 +14,22 @@ local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
 local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
--- Plain, native ## SavedVariables declaration, no workaround - see CLAUDE.md
--- "course correction" entry (2026-12-25). An earlier multi-file symlink/
--- capture/merge workaround (built on a theory that this client never
--- restores SavedVariables natively) was REMOVED after the sibling project
--- AH QuickPost - using zero workarounds, just a plain ## SavedVariables
--- declaration - was confirmed to save and restore correctly across many
--- real relogs. That proved the native mechanism works fine on this client;
--- the workaround itself was the most likely cause of this addon's own
--- persistence failures, not a fix for one. Defensive guard only, for the
--- genuinely-fresh-install case where the global hasn't been created yet.
-if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
-
--- One-time migration (2026-12-23 rename, QuickRollDB -> QuickRollSettingsDB):
--- a player who already has real data under the OLD global name must not
--- silently lose it just because the variable it lives under changed name -
--- same "never discard user data" rule this project already follows for the
--- raritySettings/itemOverrides flat-to-profile migration below. Only runs
--- once: if QuickRollSettingsDB is still completely empty (a fresh install,
--- or this migration already ran a prior session) but the old global has
--- real content, copy it over wholesale - it's the exact same shape either
--- way, just a renamed container. Copies keys IN PLACE rather than
--- reassigning QuickRollSettingsDB to the QuickRollDB table object, so a
--- live reference anything else already holds to it stays valid.
-if type(QuickRollDB) == "table" and next(QuickRollDB) ~= nil and next(QuickRollSettingsDB) == nil then
-    for k, v in pairs(QuickRollDB) do
-        QuickRollSettingsDB[k] = v
-    end
-    print("|cff33ff99QuickRoll:|r migrated your existing settings from the old save format - nothing should have changed, but let us know if something looks off.")
-end
-
 -------------------------------------------------------------------------------
---  Profiles: one named settings bundle per profile, assignable per character.
---  QuickRollSettingsDB itself is account-wide, so every profile/assignment already
---  lives in the same place on disk this client syncs across computers (if
---  anything syncs it at all) - no separate cross-computer mechanism needed.
+--  Profiles: one named settings bundle per profile, assignable per character,
+--  via AceDB-3.0 - see CLAUDE.md's "switched to AceDB-3.0" entry for why.
+--  Short version: QuickRoll's own hand-rolled profile/SavedVariables system
+--  went through seven increasingly elaborate from-scratch versions (v1.1-
+--  v1.7) without ever getting a confirmed-clean persistence test. AceDB-3.0
+--  is the WoW addon ecosystem's standard library for exactly this problem
+--  (profile-based settings, shared/swappable per character, account-wide
+--  storage with correct SavedVariables restore) - it's already embedded and
+--  working on THIS exact account/client by several other installed addons
+--  (BigWigs, GatherMate2, Questie, DeleteCheapestItem, AtlasLootContinued),
+--  so this stops reinventing something already solved, rather than
+--  attempting an eighth hand-rolled fix. QuickRollSettingsDB itself is still
+--  account-wide, so every profile/assignment lives in the same place on
+--  disk this client syncs across computers (if anything syncs it at all) -
+--  no separate cross-computer mechanism needed.
 -------------------------------------------------------------------------------
 
 local function NonEmpty(s)
@@ -56,97 +37,112 @@ local function NonEmpty(s)
     return nil
 end
 
--- GetRealmName() can return "" (not nil) on some servers - treat that the
--- same as missing rather than producing a malformed "Name-" key.
-local function CharKey()
-    local name = UnitName("player") or "?"
-    local realm = NonEmpty(GetRealmName()) or "?"
-    return name .. "-" .. realm
-end
+-- One-time migration from the old hand-rolled QuickRollSettingsDB shape
+-- (flat enabled/promptOnUnhandledRoll/autoConfirmBind/defaultBindSet, plus
+-- a profiles/charProfile/defaultProfile trio) into the shape AceDB-3.0
+-- expects, on the SAME SavedVariables global, before handing it to AceDB -
+-- so upgrading from v1.7 doesn't lose anything. Only runs once: the "needs
+-- migration" signal is the old flat `enabled` field still being present at
+-- the top level, which AceDB itself never writes there.
+if type(QuickRollSettingsDB) == "table" and QuickRollSettingsDB.enabled ~= nil and not QuickRollSettingsDB.profileKeys then
+    local old = QuickRollSettingsDB
+    old.global = old.global or {}
+    old.global.enabled = old.enabled
+    old.global.promptOnUnhandledRoll = old.promptOnUnhandledRoll
+    old.global.autoConfirmBind = old.autoConfirmBind
+    old.global.defaultBindSet = old.defaultBindSet
+    old.enabled, old.promptOnUnhandledRoll, old.autoConfirmBind, old.defaultBindSet = nil, nil, nil, nil
 
-local function EnsureDB()
-    local d = QuickRollSettingsDB
-    if d.enabled == nil then d.enabled = true end
-    if d.promptOnUnhandledRoll == nil then d.promptOnUnhandledRoll = true end
-    if d.autoConfirmBind == nil then d.autoConfirmBind = false end
-    d.profiles = d.profiles or {}
-    d.charProfile = d.charProfile or {}
-    d.defaultProfile = d.defaultProfile or "Default"
+    -- old.profiles is already the exact shape AceDB expects (name ->
+    -- {raritySettings=.., itemOverrides=..}) - left as-is, AceDB picks it
+    -- up directly as its own `self.profiles`.
 
-    -- One-time migration: the very first version of this addon stored
-    -- raritySettings/itemOverrides flat on QuickRollSettingsDB, before profiles
-    -- existed.
-    if d.raritySettings or d.itemOverrides then
-        local p = d.profiles[d.defaultProfile] or {}
-        d.profiles[d.defaultProfile] = p
-        p.raritySettings = p.raritySettings or {}
-        p.itemOverrides = p.itemOverrides or {}
-        for q, choice in pairs(d.raritySettings or {}) do
-            p.raritySettings[q] = p.raritySettings[q] or choice
+    -- Carry over THIS character's current profile assignment specifically -
+    -- the old and new per-character key formats differ (old: "Name-Realm",
+    -- AceDB's own: "Name - Realm"), so a blanket dictionary copy can't map
+    -- every character losslessly, but the one that matters right now (the
+    -- character actually logging in) can be computed directly from both
+    -- formulas and carried across.
+    if old.charProfile then
+        local oldKey = (UnitName("player") or "?") .. "-" .. (NonEmpty(GetRealmName()) or "?")
+        local assigned = old.charProfile[oldKey]
+        if assigned and old.profiles and old.profiles[assigned] then
+            old.profileKeys = old.profileKeys or {}
+            old.profileKeys[UnitNameUnmodified("player") .. " - " .. GetRealmName()] = assigned
         end
-        for itemID, choice in pairs(d.itemOverrides or {}) do
-            p.itemOverrides[itemID] = p.itemOverrides[itemID] or choice
-        end
-        d.raritySettings = nil
-        d.itemOverrides = nil
+        old.charProfile = nil
     end
-
-    return d
+    old.defaultProfile = nil
+    print(PREFIX .. "Migrated your existing settings to a more reliable save system - everything should look the same, but let us know if something's off.")
 end
 
-local db = EnsureDB()
+local defaults = {
+    global = {
+        enabled = true,
+        promptOnUnhandledRoll = true,
+        autoConfirmBind = false,
+        defaultBindSet = false,
+    },
+    profile = {
+        raritySettings = {},
+        itemOverrides = {},
+    },
+}
 
--- Temporary, readable-in-game diagnostic (not written to SavedVariables
--- this time) for the persistence investigation - prints once, on
--- PLAYER_ENTERING_WORLD (so it's visible in chat without needing to log
--- out first), showing exactly what EnsureDB() produced THIS session from
--- native WoW SavedVariables restore. Remove once the v1.7 course-correction
--- fix (see CLAUDE.md) is confirmed working across a real relog.
-do
-    local f = CreateFrame("Frame")
-    f:RegisterEvent("PLAYER_ENTERING_WORLD")
-    f:SetScript("OnEvent", function(self)
-        self:UnregisterEvent("PLAYER_ENTERING_WORLD")
-        print(PREFIX .. ("[debug] after EnsureDB(): autoConfirmBind=%s promptOnUnhandledRoll=%s profiles=%s charProfile=%s defaultProfile=%s legacy_raritySettings=%s legacy_itemOverrides=%s debugLogoutSnapshot=%s"):format(
-            tostring(db.autoConfirmBind), tostring(db.promptOnUnhandledRoll), tostring(db.profiles ~= nil),
-            tostring(db.charProfile ~= nil), tostring(db.defaultProfile), tostring(db.raritySettings ~= nil),
-            tostring(db.itemOverrides ~= nil), tostring(db.debugLogoutSnapshot)))
-    end)
+-- Captured before AceDB's :New() touches anything, so "Make Default" below
+-- can tell a genuinely-new character (never assigned a profile before) from
+-- one just re-logging in - AceDB itself always defaults new characters to
+-- the literal profile named "Default" (passing `true` as the 3rd argument
+-- to :New() below means exactly that), but QuickRoll's own "Make Default"
+-- button lets the player redirect that to a different profile of their
+-- choosing, same as the old hand-rolled version did.
+local aceCharKey = UnitNameUnmodified("player") .. " - " .. GetRealmName()
+local isFirstLoginForThisCharacter = not (type(QuickRollSettingsDB) == "table"
+    and QuickRollSettingsDB.profileKeys and QuickRollSettingsDB.profileKeys[aceCharKey])
+
+local aceDB = LibStub("AceDB-3.0"):New("QuickRollSettingsDB", defaults, true)
+local db = aceDB.global
+
+if isFirstLoginForThisCharacter and db.preferredDefaultProfile
+    and db.preferredDefaultProfile ~= "Default" and aceDB.profiles[db.preferredDefaultProfile] then
+    aceDB:SetProfile(db.preferredDefaultProfile)
 end
 
-local function EnsureProfile(name)
-    db.profiles[name] = db.profiles[name] or {}
-    local p = db.profiles[name]
-    p.raritySettings = p.raritySettings or {}
-    p.itemOverrides = p.itemOverrides or {}
-    return p
-end
+local profile = aceDB.profile
+local activeProfileName = aceDB:GetCurrentProfile()
 
-local function GetActiveProfileName()
-    return db.charProfile[CharKey()] or db.defaultProfile or "Default"
+-- Assigned once the options panel is built; safe no-op default so an early
+-- profile-change callback (shouldn't happen, but just in case) never errors.
+local RefreshOptionsUI = function() end
+
+local function OnProfileChanged()
+    profile = aceDB.profile
+    activeProfileName = aceDB:GetCurrentProfile()
+    RefreshOptionsUI()
 end
+aceDB:RegisterCallback("OnProfileChanged", OnProfileChanged)
+aceDB:RegisterCallback("OnProfileCopied", OnProfileChanged)
+aceDB:RegisterCallback("OnProfileReset", OnProfileChanged)
 
 local function GetProfileNames()
-    local names = {}
-    for name in pairs(db.profiles) do
-        table.insert(names, name)
-    end
+    local names = aceDB:GetProfiles()
     table.sort(names)
     return names
 end
 
-local activeProfileName = GetActiveProfileName()
-local profile = EnsureProfile(activeProfileName)
-
--- Assigned once the options panel is built; safe no-op default so an early
--- SwitchProfile call (shouldn't happen, but just in case) never errors.
-local RefreshOptionsUI = function() end
-
+-- AceDB auto-creates a profile on first SetProfile to a new name - no
+-- separate "create" step needed. Validated the same way AceDB itself would
+-- (it raises a hard Lua error for an empty/too-long/all-whitespace name;
+-- checking first here turns that into a normal chat message instead).
 local function SwitchProfile(name)
-    activeProfileName = name
-    profile = EnsureProfile(name)
-    db.charProfile[CharKey()] = name
-    RefreshOptionsUI()
+    if type(name) ~= "string" then return end
+    name = name:trim()
+    local len = strlenutf8 and strlenutf8(name) or #name
+    if len == 0 or len > 50 then
+        print(PREFIX .. "Profile names must be between 1 and 50 characters.")
+        return
+    end
+    aceDB:SetProfile(name)
 end
 
 -------------------------------------------------------------------------------
@@ -683,25 +679,28 @@ StaticPopupDialogs["QUICKROLL_DELETE_PROFILE"] = {
     button1 = "Delete",
     button2 = "Cancel",
     OnAccept = function(self, name)
-        if not name or not db.profiles[name] then return end
-        if #GetProfileNames() <= 1 then
+        if not name or not aceDB.profiles[name] then return end
+        local names = GetProfileNames()
+        if #names <= 1 then
             print(PREFIX .. "Can't delete the only profile.")
             return
         end
 
-        db.profiles[name] = nil
-        for charKey, assigned in pairs(db.charProfile) do
-            if assigned == name then db.charProfile[charKey] = nil end
+        -- AceDB refuses to delete the active profile - this UI always
+        -- deletes whichever one is currently active, so switch to some
+        -- other existing profile first, then delete the old one.
+        if name == activeProfileName then
+            for _, otherName in ipairs(names) do
+                if otherName ~= name then
+                    aceDB:SetProfile(otherName)
+                    break
+                end
+            end
         end
-        if db.defaultProfile == name then
-            db.defaultProfile = GetProfileNames()[1]
+        if db.preferredDefaultProfile == name then
+            db.preferredDefaultProfile = nil
         end
-
-        if activeProfileName == name then
-            SwitchProfile(GetActiveProfileName())
-        else
-            RefreshOptionsUI()
-        end
+        aceDB:DeleteProfile(name, true)
     end,
     timeout = 0,
     whileDead = true,
@@ -796,7 +795,7 @@ local function BuildOptionsPanel()
     makeDefaultButton:SetPoint("LEFT", deleteProfileButton, "RIGHT", 6, 0)
     makeDefaultButton:SetText("Make Default")
     makeDefaultButton:SetScript("OnClick", function()
-        db.defaultProfile = activeProfileName
+        db.preferredDefaultProfile = activeProfileName
         print(PREFIX .. ("'%s' is now the default profile for new characters."):format(activeProfileName))
     end)
 

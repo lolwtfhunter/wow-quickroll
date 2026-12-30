@@ -13,6 +13,11 @@ foreach ($f in $files) {
     Copy-Item -Path (Join-Path $PSScriptRoot $f) -Destination $dest -Force
 }
 
+# AceDB-3.0 + its dependencies (LibStub, CallbackHandler-1.0) - see CLAUDE.md
+# "switched to AceDB-3.0" entry. Copied wholesale so an update to any vendored
+# library file here also reaches the live install.
+Copy-Item -Path (Join-Path $PSScriptRoot "Libs") -Destination $dest -Recurse -Force
+
 # No SavedVariables workaround needed - see CLAUDE.md "course correction"
 # (2026-12-25). A prior symlink/capture/merge trick (QuickRollCapture.lua,
 # QuickRollSettingsDB_Restore.lua, QuickRollMerge.lua) was removed after the
