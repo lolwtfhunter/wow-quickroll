@@ -528,6 +528,116 @@ it would mean the client-side explanation ruled out in the 2026-12-25
 entry above needs to be revisited after all - don't assume that
 without a fresh failed test using this exact system, though.
 
+## UPDATE 2026-12-30 (later same day): v1.8 reproduced as broken - real test
+## on Talon Stormshot (new profile "Hunter", auto-confirm on, green->greed)
+## came back fully reset; v1.9 adds a forensic trace instead of guessing again
+
+Real test performed: on Talon Stormshot, clicked New, typed "Hunter",
+Create; checked "Auto-confirm will bind loot prompts"; cycled Green to
+Greed. Full Exit Game, relaunch. Result: completely reset - no "Hunter"
+profile exists, `autoConfirmBind` is gone, Green has no rule. Confirmed by
+reading the live SavedVariables file directly (not just trusting the UI):
+
+```
+QuickRollSettingsDB = {
+  global = { defaultBindSet = true },
+  profileKeys = { ["Talon Stormshot"] = "Default" },
+  profiles = { Default = {} },
+}
+```
+
+**Investigation findings, all confirmed by reading the actual installed
+AceDB-3.0 source directly rather than assuming the library's stock
+behavior, since the installed copy turned out to be a Forever-specific
+fork (it has a `RegionalUniqueNamesEnabled` branch that doesn't exist in
+upstream Ace3)**:
+
+- `.lua.bak` (the previous session's save, before this test) was already
+  byte-for-byte this same empty shape - this specific empty state predates
+  this test session, so this test's own changes are what's missing, not a
+  pre-existing corruption being newly observed.
+- The file's mtime DID change across the test window (confirmed via
+  `stat`), and only `Talon-Stormshot`'s own per-character SavedVariables
+  folder had any activity in that window (confirmed via `find -newermt`
+  across every character on the account) - so this wasn't a different
+  character's stale account-wide write clobbering Talon's session either.
+  The save mechanism genuinely ran, reading genuinely fresh in-memory
+  state, at the end of a single clean, uninterrupted session.
+- No Lua error anywhere in Swatter's log for this session (confirmed by
+  reading `!Swatter.lua` directly - most recent QuickRoll-related entries
+  are from the OLD v1.0 equip-bind bug, already fixed, dated well before
+  this test).
+- Traced every relevant write path against the actual installed
+  `AceDB-3.0.lua` source line by line: `db = aceDB.global` and
+  `profile = aceDB.profile` are real references to the exact tables that
+  get serialized (confirmed via `dbmt.__index`, `initSection`, and
+  `copyDefaults` - nested defaults like `raritySettings = {}` get
+  `rawset` directly onto the real per-profile table, not left as a
+  metatable-only fallback, so `profile.raritySettings[q] = x` necessarily
+  mutates the real persisted table); `:SetProfile(name)` writes
+  `sv.profileKeys[charKey] = name` immediately and the `OnProfileChanged`
+  callback (which we do register, for `profile`/`activeProfileName`/
+  `RefreshOptionsUI`) triggers the next read of `.profile` to actually
+  create `sv.profiles[name]`. `:New()` only does `_G[name] = tbl` when the
+  global doesn't exist yet - it reuses the existing restored table in
+  place otherwise, so the previously-diagnosed-and-rejected "client binds
+  to the original table identity, reassignment orphans it" theory (2026-
+  12-24 entry above) does NOT apply to AceDB's own mechanism; confirmed
+  directly from source, not reasoned from first principles.
+- The New-Profile dialog's `GetPopupEditBox` (`self.EditBox or
+  self.editBox`) is the exact same pattern AH QuickPost already uses
+  successfully on this client (`AHQuickShared.lua`'s own
+  `Shared.GetPopupEditBox`, with a code comment noting this exact casing
+  issue was hit and fixed before) - ruled out as the cause.
+- Net result: every write path reads as structurally correct against the
+  real library source, yet NONE of the three changes (new profile,
+  checkbox, rarity rule) survived, and the active profile assignment
+  (`profileKeys["Talon Stormshot"]`) never moved off "Default" even
+  in-session - meaning `SetProfile("Hunter")` most likely never actually
+  ran at all, not just "ran but didn't save." Given source-reading alone
+  couldn't find the break point, more theorizing isn't productive -
+  needed real data from the actual failing session instead.
+
+**v1.9: added a temporary forensic trace instead of another blind fix.**
+A brand new, completely separate, plain account-wide SavedVariables table,
+`QuickRollDebugLog` (own `.toc` declaration, zero AceDB involvement, so it
+can't be affected by whatever's breaking the main one) - a flat list of
+timestamped strings, capped at 200 entries, written via a simple
+`DebugLog(msg)` helper. Logged at every point that matters for this
+specific bug:
+- File-load time: our own computed `aceCharKey`, `isFirstLoginForThisCharacter`,
+  and - critically - immediately after `:New()` runs, what key AceDB
+  *actually* wrote into `sv.profileKeys` (`next(QuickRollSettingsDB.profileKeys)`)
+  - this directly answers whether our own `aceCharKey` formula
+    (`UnitNameUnmodified("player") .. " - " .. GetRealmName()`) actually
+    matches what this client's AceDB fork computes internally for `charKey`,
+    which matters for the migration's one-time carry-over logic even
+    though it's probably not this specific bug's cause.
+- `SwitchProfile(name)`: logs the raw name it was called with and the
+  resulting `GetCurrentProfile()` right after calling `:SetProfile`.
+- The New Profile dialog's `OnAccept`: logs whether `GetPopupEditBox`
+  found a real edit box at all and exactly what raw text it read - this
+  is the single most important line, since it directly confirms or kills
+  the "edit box reference is nil, OnAccept silently no-ops" theory.
+- The auto-confirm checkbox and each rarity cycle button: logs the value
+  right after writing it and (for rarity) an immediate read-back from the
+  same table, plus the active profile name at that moment.
+- `PLAYER_LOGOUT`: a final full snapshot - `GetCurrentProfile()`,
+  `GetProfiles()`, `db.autoConfirmBind`, `profile.raritySettings` for
+  every quality, `itemOverrides` count, and the raw
+  `sv.profileKeys[aceCharKey]` value - taken at the last possible moment
+  before the client saves, so a change that only fails to *save* (vs.
+  never actually being made) would show up here as present in memory but
+  still missing from the next login's `QuickRollSettingsDB`.
+
+**Next step, not yet done**: repeat the exact same test (new profile,
+auto-confirm, a rarity change, full Exit Game, relaunch), then read
+`QuickRollDebugLog` from the live SavedVariables file - it'll show exactly
+which of these logged events did or didn't fire, and with what values,
+closing the gap source-reading alone couldn't. Remove this instrumentation
+once the real root cause is confirmed and fixed - don't let it ship long
+term.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
