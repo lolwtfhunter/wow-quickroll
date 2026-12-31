@@ -638,6 +638,59 @@ closing the gap source-reading alone couldn't. Remove this instrumentation
 once the real root cause is confirmed and fixed - don't let it ship long
 term.
 
+## UPDATE 2026-12-31: v1.9's retest came back - the trace itself never
+## wrote to disk. v1.10 moves it onto the one global proven to persist.
+
+User repeated the test with v1.9 installed and reported it still didn't
+work. Read the live SavedVariables file directly: `QuickRollSettingsDB`
+was present and in the correct AceDB-3.0 shape (`profileKeys` /
+`profiles` / `global`) - direct proof `QuickRoll.lua`'s code did execute
+that session, since that shape only exists after `LibStub("AceDB-3.0"):New(...)`
+runs - but **`QuickRollDebugLog` wasn't in the file at all, not even as
+an empty table**. The line creating it (`QuickRollDebugLog = QuickRollDebugLog
+or {}`, followed immediately by an unconditional `DebugLog("=== file load
+start ===")`) has no guard that could skip it - if the file loads, that
+global becomes a non-empty table. The only consistent explanation: this
+client didn't register the second, brand-new `## SavedVariables:` entry
+added in v1.9 as something to persist for this addon this session, even
+though the pre-existing `QuickRollSettingsDB` entry (same line, just
+first in the comma list) saved correctly. Checked Swatter again too - no
+QuickRoll-related error anywhere near this session either (most recent
+QuickRoll entry is still the old Dec 16 equip-bind one), so this wasn't a
+crash aborting the file early.
+
+This is a new, narrower data point, not a reopening of the 2026-12-25
+"client SavedVariables mechanism is fine" conclusion - that conclusion
+was about restore/save of an *existing, already-declared* global
+(confirmed by `QuickRollSettingsDB` itself, and by AH QuickPost, both of
+which keep persisting correctly). What's now also suspect, specifically,
+is whether *adding a second, brand-new declared global* in the same
+`.toc` edit that also bumped the version gets picked up as readily -
+worth keeping in mind for any future addon on this client that adds a
+new SavedVariables name, but not chased further here since there's a
+simpler fix available.
+
+**v1.10: moved the whole forensic trace onto `QuickRollSettingsDB` itself**
+- `QuickRollSettingsDB.debugLog`, a plain array under a sibling top-level
+key, instead of a second global. AceDB-3.0 only reads/writes the keys it
+knows about (`profiles`, `profileKeys`, `global`, `char`, etc. - confirmed
+from the same source reading as the entries above) and leaves unknown
+sibling keys alone, so this doesn't interact with AceDB's own state at
+all. `DebugLog()`'s call sites are unchanged; only its storage target
+moved. `.toc`'s second `## SavedVariables:` entry removed, version bumped
+to 1.10.
+
+**Next step, not yet done**: same test again (new profile, auto-confirm,
+a rarity change, full Exit Game - confirm it's a genuine full exit to
+desktop and relaunch, not a character-select hop or `/reload`, since that
+distinction hasn't been explicitly confirmed yet either), then read
+`QuickRollSettingsDB.debugLog` from the live SavedVariables file. If the
+trace itself is still entirely absent even living inside the
+proven-persisting global, that would point at something even more basic
+(e.g. the addon not actually being enabled for this character that
+session) rather than anything AceDB- or SavedVariables-shape-related -
+worth checking `AddOns.txt` for that character next in that case.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

@@ -38,18 +38,30 @@ local function NonEmpty(s)
 end
 
 -------------------------------------------------------------------------------
---  TEMPORARY forensic trace (2026-12-30) - a completely separate, plain
---  account-wide SavedVariables table (own .toc declaration, zero AceDB
---  involvement) recording exactly what happens and when, so a failed
---  persistence test tells us WHERE in the chain it broke instead of just
---  THAT it broke. Remove once a real root cause is confirmed - see
---  CLAUDE.md's "v1.8 still not confirmed working" entry.
+--  TEMPORARY forensic trace (2026-12-30, revised 2026-12-31) - v1.9 first
+--  tried a brand-new, separate SavedVariables global (`QuickRollDebugLog`)
+--  for this, specifically so it couldn't be affected by whatever's breaking
+--  the main one. That backfired: a real test came back with
+--  `QuickRollSettingsDB` showing the AceDB-3.0 shape (proof this file's code
+--  did run) but NO `QuickRollDebugLog` table at all on disk - not even an
+--  empty one - even though the line below runs unconditionally at file load.
+--  The only thing that can explain a declared SavedVariables global not
+--  being written at all (as opposed to being written with stale/wrong
+--  content) is this client not having picked up the brand-new second
+--  `## SavedVariables:` entry for whatever reason. So: write the trace
+--  into `QuickRollSettingsDB` itself instead - a sibling top-level key
+--  AceDB-3.0 doesn't know about and won't touch, piggybacking on the ONE
+--  global already proven (by this exact test) to actually persist on this
+--  client. Remove once a real root cause is confirmed - see CLAUDE.md's
+--  "v1.8 still not confirmed working" entry.
 -------------------------------------------------------------------------------
-QuickRollDebugLog = QuickRollDebugLog or {}
+if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
+QuickRollSettingsDB.debugLog = QuickRollSettingsDB.debugLog or {}
 local function DebugLog(msg)
-    table.insert(QuickRollDebugLog, ("[%s] %s"):format(date("%H:%M:%S"), tostring(msg)))
-    while #QuickRollDebugLog > 200 do
-        table.remove(QuickRollDebugLog, 1)
+    local log = QuickRollSettingsDB.debugLog
+    table.insert(log, ("[%s] %s"):format(date("%H:%M:%S"), tostring(msg)))
+    while #log > 200 do
+        table.remove(log, 1)
     end
 end
 DebugLog("=== file load start ===")
