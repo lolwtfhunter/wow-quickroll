@@ -37,34 +37,7 @@ local function NonEmpty(s)
     return nil
 end
 
--------------------------------------------------------------------------------
---  TEMPORARY forensic trace (2026-12-30, revised 2026-12-31) - v1.9 first
---  tried a brand-new, separate SavedVariables global (`QuickRollDebugLog`)
---  for this, specifically so it couldn't be affected by whatever's breaking
---  the main one. That backfired: a real test came back with
---  `QuickRollSettingsDB` showing the AceDB-3.0 shape (proof this file's code
---  did run) but NO `QuickRollDebugLog` table at all on disk - not even an
---  empty one - even though the line below runs unconditionally at file load.
---  The only thing that can explain a declared SavedVariables global not
---  being written at all (as opposed to being written with stale/wrong
---  content) is this client not having picked up the brand-new second
---  `## SavedVariables:` entry for whatever reason. So: write the trace
---  into `QuickRollSettingsDB` itself instead - a sibling top-level key
---  AceDB-3.0 doesn't know about and won't touch, piggybacking on the ONE
---  global already proven (by this exact test) to actually persist on this
---  client. Remove once a real root cause is confirmed - see CLAUDE.md's
---  "v1.8 still not confirmed working" entry.
--------------------------------------------------------------------------------
 if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
-QuickRollSettingsDB.debugLog = QuickRollSettingsDB.debugLog or {}
-local function DebugLog(msg)
-    local log = QuickRollSettingsDB.debugLog
-    table.insert(log, ("[%s] %s"):format(date("%H:%M:%S"), tostring(msg)))
-    while #log > 200 do
-        table.remove(log, 1)
-    end
-end
-DebugLog("=== file load start ===")
 
 -- One-time migration from the old hand-rolled QuickRollSettingsDB shape
 -- (flat enabled/promptOnUnhandledRoll/autoConfirmBind/defaultBindSet, plus
@@ -128,16 +101,9 @@ local defaults = {
 local aceCharKey = UnitNameUnmodified("player") .. " - " .. GetRealmName()
 local isFirstLoginForThisCharacter = not (type(QuickRollSettingsDB) == "table"
     and QuickRollSettingsDB.profileKeys and QuickRollSettingsDB.profileKeys[aceCharKey])
-DebugLog(("our aceCharKey=%q isFirstLogin=%s"):format(aceCharKey, tostring(isFirstLoginForThisCharacter)))
 
 local aceDB = LibStub("AceDB-3.0"):New("QuickRollSettingsDB", defaults, true)
 local db = aceDB.global
-do
-    local names = aceDB:GetProfiles()
-    DebugLog(("after :New() active=%q profiles=%s charKeyInSV=%s"):format(
-        aceDB:GetCurrentProfile(), table.concat(names, ","),
-        tostring(QuickRollSettingsDB.profileKeys and next(QuickRollSettingsDB.profileKeys))))
-end
 
 if isFirstLoginForThisCharacter and db.preferredDefaultProfile
     and db.preferredDefaultProfile ~= "Default" and aceDB.profiles[db.preferredDefaultProfile] then
@@ -152,7 +118,6 @@ local activeProfileName = aceDB:GetCurrentProfile()
 local RefreshOptionsUI = function() end
 
 local function OnProfileChanged(_, _, newName)
-    DebugLog(("OnProfileChanged fired -> %s"):format(tostring(newName)))
     profile = aceDB.profile
     activeProfileName = aceDB:GetCurrentProfile()
     RefreshOptionsUI()
@@ -172,7 +137,6 @@ end
 -- (it raises a hard Lua error for an empty/too-long/all-whitespace name;
 -- checking first here turns that into a normal chat message instead).
 local function SwitchProfile(name)
-    DebugLog(("SwitchProfile called with raw name=%q"):format(tostring(name)))
     if type(name) ~= "string" then return end
     name = name:trim()
     local len = strlenutf8 and strlenutf8(name) or #name
@@ -181,7 +145,6 @@ local function SwitchProfile(name)
         return
     end
     aceDB:SetProfile(name)
-    DebugLog(("SwitchProfile done, GetCurrentProfile now=%q"):format(aceDB:GetCurrentProfile()))
 end
 
 -------------------------------------------------------------------------------
@@ -692,27 +655,6 @@ bindLoader:SetScript("OnEvent", function()
     end
 end)
 
--- TEMPORARY forensic trace (2026-12-30, see top of file) - final snapshot of
--- everything this addon has in memory right before the client saves, so a
--- bad save can be told apart from a change that never actually landed in
--- memory in the first place.
-local logoutSnapshot = CreateFrame("Frame")
-logoutSnapshot:RegisterEvent("PLAYER_LOGOUT")
-logoutSnapshot:SetScript("OnEvent", function()
-    local names = aceDB:GetProfiles()
-    DebugLog(("LOGOUT snapshot: activeProfileName=%s aceDB:GetCurrentProfile()=%s profiles=%s"):format(
-        tostring(activeProfileName), tostring(aceDB:GetCurrentProfile()), table.concat(names, ",")))
-    DebugLog(("LOGOUT snapshot: db.autoConfirmBind=%s db.enabled=%s db.preferredDefaultProfile=%s"):format(
-        tostring(db.autoConfirmBind), tostring(db.enabled), tostring(db.preferredDefaultProfile)))
-    local rarityParts = {}
-    for _, q in ipairs(QUALITY_ORDER) do
-        table.insert(rarityParts, ("%s=%s"):format(q, tostring(profile.raritySettings[q])))
-    end
-    DebugLog(("LOGOUT snapshot: profile.raritySettings={%s} itemOverrides count=%d"):format(
-        table.concat(rarityParts, ","), (function() local c=0 for _ in pairs(profile.itemOverrides) do c=c+1 end return c end)()))
-    DebugLog(("LOGOUT snapshot: sv.profileKeys[%q]=%s"):format(aceCharKey, tostring(QuickRollSettingsDB.profileKeys and QuickRollSettingsDB.profileKeys[aceCharKey])))
-end)
-
 StaticPopupDialogs["QUICKROLL_NEW_PROFILE"] = {
     text = "New profile name:",
     button1 = "Create",
@@ -721,12 +663,9 @@ StaticPopupDialogs["QUICKROLL_NEW_PROFILE"] = {
     OnAccept = function(self)
         local editBox = GetPopupEditBox(self)
         local name = editBox and editBox:GetText()
-        DebugLog(("NEW_PROFILE OnAccept: editBox found=%s rawText=%q"):format(tostring(editBox ~= nil), tostring(name)))
         name = name and name:trim()
         if name and name ~= "" then
             SwitchProfile(name)
-        else
-            DebugLog("NEW_PROFILE OnAccept: name empty/nil after trim, not switching")
         end
     end,
     EditBoxOnEnterPressed = function(self)
@@ -806,8 +745,6 @@ local function BuildOptionsPanel()
     autoConfirmBindButton:SetChecked(db.autoConfirmBind)
     autoConfirmBindButton:SetScript("OnClick", function(self)
         db.autoConfirmBind = self:GetChecked() and true or false
-        DebugLog(("autoConfirmBind set to %s (db table identity check: db.autoConfirmBind now=%s)"):format(
-            tostring(db.autoConfirmBind), tostring(db.autoConfirmBind)))
     end)
 
     local autoConfirmHelp = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
@@ -904,8 +841,6 @@ local function BuildOptionsPanel()
             end
             local nextChoice = CYCLE_ORDER[(idx % #CYCLE_ORDER) + 1]
             profile.raritySettings[quality] = nextChoice
-            DebugLog(("rarity[%s] set to %s; readback=%s; activeProfile=%s"):format(
-                tostring(quality), tostring(nextChoice), tostring(profile.raritySettings[quality]), tostring(activeProfileName)))
             self:SetText(nextChoice == "off" and "Off" or ROLL_LABEL[nextChoice])
         end)
 

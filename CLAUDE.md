@@ -691,6 +691,66 @@ proven-persisting global, that would point at something even more basic
 session) rather than anything AceDB- or SavedVariables-shape-related -
 worth checking `AddOns.txt` for that character next in that case.
 
+## UPDATE 2026-12-31 (later same day): v1.10's diagnostic trace was itself
+## actively breaking preference changes - removed entirely, not patched again
+
+User reported real, reproducible Lua errors and "unable to change
+preferences successfully" under v1.10. Read `!Swatter.lua` directly rather
+than guessing - it showed a long sequence of errors from a single
+continuous client session (same `worldEnteredAt` clock, many character
+relogs: Talon Stormshot, Federal Banker, Gibraltar Tanks), confirming this
+was real and recurring, not a one-off:
+
+- `QuickRoll.lua:62: bad argument #1 to 'insert' (table expected, got nil)`
+  - inside `DebugLog`, meaning `QuickRollSettingsDB.debugLog` (set to `{}`
+  unconditionally at file load, v1.10's fix) had gone nil again by the time
+  something later in the same session called `DebugLog`. Recurred at the
+  `PLAYER_LOGOUT` snapshot (most frequent - fires every relog) and at the
+  "Auto-confirm will bind" checkbox handler. Root cause of WHY it goes nil
+  was never pinned down (checked AceDB-3.0's own `:New()`/`:DeleteProfile`/
+  metatable code directly - confirmed none of it touches unknown sibling
+  keys like `debugLog`, so the mechanism remains unexplained) - stopped
+  chasing it because the fix below makes the question moot.
+- A second, independent crash: `QuickRoll.lua:712: bad argument #1 to
+  'pairs' (table expected, got nil)` - `profile.itemOverrides` was nil at
+  `PLAYER_LOGOUT` time in the same snapshot block.
+
+**The critical consequence, explaining "unable to change preferences"
+specifically**: `SwitchProfile(name)` called `DebugLog(...)` as its very
+FIRST line, before ever calling `aceDB:SetProfile(name)`. Every time the
+nil-debugLog bug was live, creating or switching to a profile threw an
+uncaught Lua error before the real profile-switching code ever ran - the
+diagnostic code wasn't just logging alongside a separate bug, it WAS the
+thing silently blocking profile changes.
+
+**Fix: removed the entire forensic trace (the whole v1.9/v1.10 experiment)
+rather than patching it a third time.** It had crashed in two different
+ways across two versions without ever producing a usable, readable trace,
+and was now demonstrably causing real user-facing breakage on every
+relog. Removed: the `DebugLog` function and `QuickRollSettingsDB.debugLog`
+storage, every `DebugLog(...)` call site (file-load, `:New()`, profile
+switch, New Profile dialog, auto-confirm checkbox, rarity cycle buttons),
+and the entire temporary `logoutSnapshot` `PLAYER_LOGOUT` frame (which is
+also where the separate `itemOverrides` crash lived, so removing it fixed
+both crashes at once). `.toc` bumped to v1.11. `QuickRoll.lua` is now back
+to plain AceDB-3.0 usage with zero custom instrumentation - the same shape
+it was meant to have after v1.8.
+
+**Where this leaves the original persistence question**: still not
+confirmed fixed or broken - genuinely unknown again, since no test has
+completed cleanly without the diagnostic code itself crashing first. Given
+instrumentation has now made things worse twice in a row, the next step
+if a persistence report recurs should NOT be another custom
+SavedVariables-piggybacking trace. Prefer: (a) a normal `/dump
+QuickRollSettingsDB` or a one-off slash command print, run manually by the
+user at the moment of interest, with nothing added to the file permanently;
+or (b) accept a real "make a change, full Exit Game, relaunch, check the
+live file by hand" test with NO added instrumentation at all, exactly like
+the one that already successfully proved AceDB-3.0 itself works
+structurally back on 2026-12-30. Don't add another always-running
+diagnostic layer to this file without a strong reason to believe THIS one
+specifically won't also become a new source of bugs.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
