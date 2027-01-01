@@ -37,6 +37,20 @@ local function NonEmpty(s)
     return nil
 end
 
+-- MUST exactly match AceDB-3.0's own internal `charKey` formula (see its
+-- `RegionalUniqueNamesEnabled` branch, AceDB-3.0.lua lines ~255-282) - this
+-- client runs with that feature on (confirmed directly: the live
+-- SavedVariables file's `profileKeys` key is the bare two-word name, e.g.
+-- "Talon Stormshot", not "Name - Realm"), so a plain realm-based formula
+-- here would never match AceDB's real key.
+local function GetAceCharKey()
+    if RegionalUniqueNamesEnabled and RegionalUniqueNamesEnabled() then
+        local name, surname = UnitNameUnmodified("player")
+        return name .. " " .. surname
+    end
+    return UnitNameUnmodified("player") .. " - " .. GetRealmName()
+end
+
 if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
 
 -- One-time migration from the old hand-rolled QuickRollSettingsDB shape
@@ -70,7 +84,7 @@ if type(QuickRollSettingsDB) == "table" and QuickRollSettingsDB.enabled ~= nil a
         local assigned = old.charProfile[oldKey]
         if assigned and old.profiles and old.profiles[assigned] then
             old.profileKeys = old.profileKeys or {}
-            old.profileKeys[UnitNameUnmodified("player") .. " - " .. GetRealmName()] = assigned
+            old.profileKeys[GetAceCharKey()] = assigned
         end
         old.charProfile = nil
     end
@@ -97,8 +111,14 @@ local defaults = {
 -- the literal profile named "Default" (passing `true` as the 3rd argument
 -- to :New() below means exactly that), but QuickRoll's own "Make Default"
 -- button lets the player redirect that to a different profile of their
--- choosing, same as the old hand-rolled version did.
-local aceCharKey = UnitNameUnmodified("player") .. " - " .. GetRealmName()
+-- choosing, same as the old hand-rolled version did. Previously used a
+-- realm-based formula that never matched AceDB's real key on this client
+-- (see `GetAceCharKey` above) - `isFirstLoginForThisCharacter` was
+-- silently always true for every character, every login, which would have
+-- made "Make Default" force EVERY login back onto the preferred profile,
+-- discarding whatever profile was actually active, the instant that
+-- feature was ever used.
+local aceCharKey = GetAceCharKey()
 local isFirstLoginForThisCharacter = not (type(QuickRollSettingsDB) == "table"
     and QuickRollSettingsDB.profileKeys and QuickRollSettingsDB.profileKeys[aceCharKey])
 

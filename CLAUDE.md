@@ -751,6 +751,108 @@ structurally back on 2026-12-30. Don't add another always-running
 diagnostic layer to this file without a strong reason to believe THIS one
 specifically won't also become a new source of bugs.
 
+## UPDATE 2026-12-31 (deep research pass): full save/load pipeline traced
+## end to end; one confirmed bug fixed (v1.12); the actual data-loss
+## mechanism is still open, but now narrowed with hard evidence
+
+User reported settings and item preferences being wiped even just from
+switching characters (character select), not only from a full relaunch.
+Investigated by reading the entire current file plus the installed
+AceDB-3.0.lua source directly, rather than adding more instrumentation
+(the lesson from the v1.9/v1.10/v1.11 saga just above this entry).
+
+**How the pipeline actually works, confirmed line-by-line against the
+real installed library (this client's AceDB-3.0 fork, not assumed from
+generic Ace3 docs):**
+1. `QuickRoll.lua` loads after `AceDB-3.0.lua` (`.toc` order). At this
+   point `AceDB-3.0.lua`'s own top-level code has already computed its
+   internal `charKey`/`realmKey` from `UnitClass`/`UnitRace`/
+   `UnitNameUnmodified`/`GetRealmName`, branching on whether
+   `RegionalUniqueNamesEnabled()` is true on this client.
+2. `LibStub("AceDB-3.0"):New("QuickRollSettingsDB", defaults, true)`
+   ensures `sv.profileKeys[charKey]` exists (defaulting new characters to
+   "Default"), sets up a metatable (`dbmt`) on the returned `aceDB`
+   object, and exposes `aceDB.global` / `aceDB.profile` as *rawset*
+   references directly into `QuickRollSettingsDB.global` /
+   `QuickRollSettingsDB.profiles[<active profile name>]` - not copies.
+3. `local db = aceDB.global` and `local profile = aceDB.profile` (module-
+   level upvalues) are therefore direct references into the exact tables
+   that live inside the declared SavedVariables global. Every control in
+   the options panel writes straight into these (`profile.raritySettings
+   [quality] = nextChoice`, `db.enabled = ...`, etc.) - confirmed there is
+   no copy/snapshot/cache layer anywhere between the UI and the real
+   table.
+4. `aceDB:RegisterCallback("OnProfileChanged", ...)` reassigns the
+   `profile`/`activeProfileName` upvalues (and calls `RefreshOptionsUI()`)
+   whenever `:SetProfile` fires - since Lua upvalues are shared cells, the
+   options-panel closures (created once, at file load, via the
+   unconditional `BuildOptionsPanel()` call) automatically see the new
+   table after a profile switch without needing to be rebuilt.
+5. Saving to disk at logout is handled entirely natively by the client -
+   this addon does nothing special for it (by design, since every custom
+   mechanism tried in v1.1-v1.7 and the v1.3-v1.6 symlink saga made things
+   worse, see the 2026-12-25 entry above).
+
+**Bug #1, confirmed and fixed (v1.12): `aceCharKey` used the wrong key
+format on this client.** QuickRoll's own code (used only for
+`isFirstLoginForThisCharacter`, which gates the "Make Default" redirect)
+computed `UnitNameUnmodified("player") .. " - " .. GetRealmName()` - e.g.
+"Talon - <realm>". But this client has `RegionalUniqueNamesEnabled()`
+returning true (confirmed by reading `AceDB-3.0.lua`'s own branch for it,
+lines ~263-282), under which AceDB's REAL internal `charKey` is
+`name .. " " .. surname` - e.g. "Talon Stormshot", no realm at all. Directly
+confirmed against the live SavedVariables file: `profileKeys` holds the
+literal key `"Talon Stormshot"`, not any realm-based string. This means
+`isFirstLoginForThisCharacter`'s own lookup (`QuickRollSettingsDB.
+profileKeys[aceCharKey]`) was checking the WRONG key and therefore was
+**always false->true (always "first login"), for every character, every
+single login** - latent and harmless by itself, but if "Make Default" is
+ever used, the very next line (`if isFirstLoginForThisCharacter and db.
+preferredDefaultProfile ... then aceDB:SetProfile(db.preferredDefaultProfile)
+end`) would fire on EVERY login for EVERY character, forcibly snapping
+them back to the preferred profile and silently discarding whatever
+profile was actually active that session - a strong, concrete candidate
+for "feels like my stuff got wiped when I relog." Fixed by extracting a
+`GetAceCharKey()` helper that mirrors AceDB's own branch exactly (checked
+`db.preferredDefaultProfile` in the live file while investigating - it
+was NOT currently set, so this bug was NOT actively firing for the most
+recent report specifically, but it's real, confirmed, and will bite the
+moment "Make Default" is used, which is the addon's own documented way to
+share one profile across many characters without per-character setup -
+very likely to get used on a 16-character account).
+
+**Bug #2 (the bigger one) - NOT YET FOUND, but now has hard evidence
+instead of just a report.** Read the live SavedVariables file
+(`QuickRollSettingsDB.lua`) AND its `.bak` (the previous logout's save, ~2
+hours earlier) side by side: **both are byte-identical**, and both show
+`profiles.Default` as a completely empty table (`{}`) - no
+`raritySettings`, no `itemOverrides`. Neither file is a symlink (checked
+directly - confirmed the 2026-12-24 Google Drive symlink issue is NOT
+present here; this rules that specific confound out again for this
+round). Two consecutive real logout saves, roughly two hours apart,
+produced the exact same empty content - meaning whatever was set during
+that entire two-hour session never made it into even ONE of those saves.
+Every write path traced above is structurally correct by direct source
+reading, so either (a) the UI clicks themselves aren't actually writing
+(something about the options panel, not about saving), or (b) something
+not yet found replaces/empties `profiles.Default` wholesale before
+logout.
+
+**Next diagnostic - deliberately NOT another permanent instrumentation
+layer, per the lesson two entries up.** Use WoW's own built-in `/dump`
+command, which needs zero addon code changes:
+1. Open QuickRoll's options (`/qr`), click a rarity button (e.g. cycle
+   Green to Greed).
+2. Immediately, same session, run: `/dump QuickRollSettingsDB.profiles.Default.raritySettings`
+   (adjust the profile name if not "Default"). If this shows `{ [2] = "greed" }` (or similar), the click DID write into the real table in memory - the bug is somewhere between "in memory" and "on disk," i.e. the
+   native save step or something clearing it before logout. If it shows
+   `{}` or nil, the click itself isn't writing - a UI/closure bug, not a
+   persistence bug, and a completely different (and probably much easier
+   to find) fix.
+3. Either way, report back the exact `/dump` output - that single data
+   point splits this investigation in two very different directions, and
+   neither requires guessing.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
