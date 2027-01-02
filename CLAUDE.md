@@ -1298,6 +1298,82 @@ two separate runs across a reload to be a valid test:
 Needs two test runs with a `/reload` between them (not just one) to be
 meaningful - make sure that's done before reading the result.
 
+## UPDATE 2027-01-01 (later still): v1.18's result came back - mutate-in-
+## place ALSO survives fine. Every generic Lua-mechanics theory is now
+## ruled out. v1.19 targets the one remaining, much narrower hypothesis:
+## something specific to AceDB's own profile section, tested two ways at
+## once.
+
+Read the live file directly after both runs of the two-run `/qr test3`
+protocol:
+
+```
+["diagMutateTest"] = {
+  ["foo"] = "21:10:36",
+},
+```
+
+`21:10:36` is clearly the SECOND run's timestamp (several minutes after
+the `~21:07` batch that included the first run, `diagTestMarker`, and
+`diagNestTest`). **The second run's change survived** - meaning mutating
+a field on an already-existing, previously-loaded-from-disk table, with
+no reassignment of the table itself or anything above it that session,
+works completely fine on this client.
+
+**This rules out every generic Lua-mechanics theory tried so far**:
+nesting depth (v1.17), writes made inside `PLAYER_LOGOUT` (v1.15/v1.16),
+and now mutating a pre-existing table in place (v1.18) all survive
+correctly. Four different synthetic tests, four confirmed successes. Yet
+`profile.raritySettings[quality] = nextChoice` - structurally the exact
+same kind of operation - has never once survived, across every single
+test in this entire investigation.
+
+**What's actually different, now that every generic mechanic is
+exhausted**: `profile.raritySettings` isn't created by this addon's own
+code with a plain `=` like `diagMutateTest` was - its container is
+created by AceDB's library internals (`copyDefaults`, via `rawset(dest,
+k, {})`), and it's accessed through `aceDB.profile` (an AceDB object
+property backed by a metatable on first access, confirmed via
+`dbmt.__index` reading earlier), not a direct `QuickRollSettingsDB.x`
+path written by this addon's own code. Two distinct remaining
+possibilities, now tested in parallel rather than guessed at one at a
+time given how many rounds this has already taken:
+
+**v1.19 adds two more isolated tests at once**:
+- **`/qr test4`** - reproduces AceDB's exact container-creation method
+  (`rawset(QuickRollSettingsDB, "diagRawsetTest", {})` instead of a plain
+  `=`), then mutates `.bar` on a second run, same two-run-plus-reload
+  protocol as `test3`. Isolates whether `rawset`-created containers
+  specifically behave differently from plain-assigned ones.
+- **`/qr test5`** - the most direct test possible: writes into the REAL
+  `profile.raritySettings` table via a slash command
+  (`profile.raritySettings[2] = "greed"`), using the exact same `profile`
+  upvalue the rarity buttons themselves use - just triggered by typing a
+  command instead of clicking a button. Single run, no two-step protocol
+  needed (unlike test3/test4, this mutates the REAL thing we actually
+  care about, so one `/reload` after running it is the whole test).
+  - **If `/qr test5`'s change ALSO fails to survive**: confirms the bug is
+    genuinely about this specific AceDB-managed table/section, not about
+    the options panel's button code at all - narrows the next step to
+    AceDB's `profile`/metatable machinery specifically (would need to
+    look at whether `dbmt.__index`'s cached `rawset(self, "profile",
+    profile)` onto the `aceDB` object itself, rather than onto
+    `QuickRollSettingsDB` directly, matters somehow - `aceDB` itself isn't
+    part of what gets saved, only `QuickRollSettingsDB` is, so this would
+    need to be reconciled carefully).
+  - **If `/qr test5`'s change survives**: huge, surprising finding - the
+    bug would be specific to the OPTIONS PANEL's button closures
+    specifically (e.g. some kind of stale-reference/closure-capture issue
+    in `BuildOptionsPanel`'s cycle-button code), not AceDB or persistence
+    at all - would need to re-read the button's `OnClick` handler
+    (`BuildOptionsPanel()`, the `cycleButton:SetScript("OnClick", ...)`
+    block) very carefully for exactly this.
+
+Run `/qr test4` twice with a `/reload` between (same protocol as
+`test3`), and `/qr test5` once followed by one `/reload` - can be done in
+the same overall test session. Then check the file for both
+`diagRawsetTest.bar` and `profiles.Default.raritySettings`.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

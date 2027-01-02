@@ -582,6 +582,36 @@ SlashCmdList["QUICKROLL"] = function(msg)
         end
         QuickRollSettingsDB.diagMutateTest.foo = date("%H:%M:%S")
         print(PREFIX .. ("diag: diagMutateTest.foo = %s"):format(QuickRollSettingsDB.diagMutateTest.foo))
+    elseif msg == "test4" then
+        -- TEMPORARY diagnostic (v1.19) - test3 proved mutating an already-
+        -- existing PLAIN table in place survives fine. The one remaining
+        -- difference: profile.raritySettings' own CONTAINER was created
+        -- via AceDB's copyDefaults using rawset(dest, k, {}), not a plain
+        -- `=` assignment like diagMutateTest's container. Reproduces that
+        -- exact creation method directly, outside AceDB entirely, to test
+        -- whether rawset-created containers behave differently. Same two-
+        -- run protocol as test3: run once, /reload, run again, /reload,
+        -- then check diagRawsetTest.bar.
+        if type(QuickRollSettingsDB.diagRawsetTest) ~= "table" then
+            rawset(QuickRollSettingsDB, "diagRawsetTest", {})
+            print(PREFIX .. "diag: rawset-created diagRawsetTest fresh (first run - reload, then run /qr test4 again)")
+        else
+            print(PREFIX .. "diag: diagRawsetTest already existed - mutating .bar in place")
+        end
+        QuickRollSettingsDB.diagRawsetTest.bar = date("%H:%M:%S")
+        print(PREFIX .. ("diag: diagRawsetTest.bar = %s"):format(QuickRollSettingsDB.diagRawsetTest.bar))
+    elseif msg == "test5" then
+        -- TEMPORARY diagnostic (v1.19) - the single most direct remaining
+        -- test: write into the REAL profile.raritySettings table (the
+        -- exact one the rarity buttons themselves write to, same `profile`
+        -- upvalue used everywhere else in this file) via a slash command
+        -- instead of a button click. If this ALSO fails to survive, the
+        -- bug is specifically about this AceDB-managed table, not about
+        -- the UI button/closure. If this SURVIVES while the button click
+        -- doesn't, the bug is in the options panel's button code/closures
+        -- specifically, not AceDB or persistence at all.
+        profile.raritySettings[2] = "greed"
+        print(PREFIX .. ("diag: set profile.raritySettings[2] = %s directly"):format(tostring(profile.raritySettings[2])))
     elseif msg == "test" then
         -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
         -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved
