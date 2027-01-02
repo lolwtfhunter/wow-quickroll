@@ -5,6 +5,7 @@ New-Item -ItemType Directory -Force -Path $dest | Out-Null
 
 $files = @(
     "QuickRoll.toc",
+    "UIKit.lua",
     "QuickRoll.lua",
     "Bindings.xml"
 )

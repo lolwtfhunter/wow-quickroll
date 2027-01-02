@@ -7,5 +7,6 @@
 Libs\LibStub\LibStub.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
 Libs\AceDB-3.0\AceDB-3.0.lua
+UIKit.lua
 QuickRoll.lua
 Bindings.xml
