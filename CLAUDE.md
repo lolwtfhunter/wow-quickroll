@@ -1631,3 +1631,72 @@ actually reflect what the user set:
   assuming the detection logic itself still has a gap - don't assume v1.2's
   logic is still broken without a fresh test against the fixed save
   behavior first.
+
+## UPDATE 2027-01-02: confirmed still failing in a real group-loot scenario,
+## with a new, important clue - the v1.22 diagnostic print itself never
+## fired. v1.24 closes the exact gap that made this silent.
+
+Persistence is long since fixed (v1.21) and the v1.22 diagnostic print
+(added earlier this same day specifically so a failure would be visible in
+chat) was live and deployed. A real screenshot from a 5-player Scholomance
+group showed the native "Looting Skin of Shadow will bind it to you."
+popup still sitting on screen - but **neither of v1.22's two prints
+("Auto-confirmed..." or "Didn't auto-confirm...") appeared anywhere in
+chat for this item**, even though an adjacent QuickRoll print ("Auto-Greed:
+[Skin of Shadow]", from the separate roll-decision feature) fired
+correctly in the same chat frame moments earlier - ruling out "the addon
+hadn't loaded/initialized yet" as the cause, since that print path also
+needs `db`/`profile` to be ready.
+
+**Root cause of the SILENCE specifically (confirmed by reading the code,
+not guessed)**: `IsBindLootPopup(which, data)` returns `false` when none of
+its three match paths (`which == "LOOT_BIND"`, a string-text match, or a
+`LOOT_BIND_CONFIRM`-event-corroborated slot match) succeed - and the hook's
+very next line was `if not matchedVia then return end`, with no print of
+any kind on that path. A popup StaticPopup_Show fires for that nothing
+recognizes as loot-bind-shaped produces **zero chat output**, identical to
+a popup never firing at all - exactly what made this specific miss
+untraceable from chat alone.
+
+**Most likely actual trigger for THIS popup not matching (probable, not
+directly observed)**: this file's own v1.2 entry above already documents
+a real prior case (Frayed Abomination Stitching) where this client's
+loot-bind dialog used a non-`"LOOT_BIND"` key *and* the text fallback also
+failed, reasoned at the time to most likely be because this server's
+version of the dialog sets `.text` to a function rather than a plain
+string - the old text fallback's `type(text) == "string"` check would
+never match a function-valued `.text`, regardless of what it would
+actually render. This group-loot screenshot is consistent with hitting
+that same already-diagnosed gap again, just never fixed until now.
+
+**v1.24 fix**: replaced reading `StaticPopupDialogs[which].text` directly
+with `GetResolvedPopupText(which)`, which calls the real Blizzard
+`StaticPopup_Visible(which)` to find whichever `StaticPopupN` frame is
+currently showing that key, and reads `popup.text:GetText()` - the
+ALREADY-RESOLVED rendered string. Since `hooksecurefunc` runs our hook
+*after* Blizzard's own `StaticPopup_Show` has already executed and set
+that FontString, this works regardless of whether the source `.text` was
+a plain string or a function, without this addon ever needing to guess
+that function's own call signature (which would have been fragile -
+Blizzard calls it as `function(self, data, data2)` with the POPUP FRAME
+as `self`, not anything this hook's own arguments give it directly).
+
+**Also added**: a narrow, one-time-per-key diagnostic print for the case
+where a popup *still* doesn't match any of the three heuristics, gated on
+a real `LOOT_BIND_CONFIRM` event having fired within the last 5 seconds
+(a loot-bind-specific signal, not "any popup at all" - avoids spamming on
+unrelated dialogs). If this exact scenario ever recurs despite the v1.24
+fix, this should now at least print something (`diag: popup key '...'
+didn't match...`) instead of staying completely silent - closing the
+evidence gap even if v1.24's specific fix doesn't turn out to be
+sufficient on its own.
+
+**Not yet confirmed working** - same rule as always in this file: this is
+a well-reasoned fix for an already-partially-diagnosed gap (not a blind
+guess), verified by hand-tracing the Lua logic and the real documented
+Blizzard `StaticPopup_Visible`/FontString APIs (no local Lua interpreter
+or WoW client access available to run it directly), but needs a real
+group-loot bind-on-pickup item to loot and a clean look at chat afterward
+before calling this resolved. If it fires the new `diag:` print instead of
+"Auto-confirmed..."/"Didn't auto-confirm...", that's valuable evidence
+for the next round, not a failure of this fix to report back.
