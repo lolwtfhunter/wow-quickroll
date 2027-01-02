@@ -739,9 +739,13 @@ local function BuildOptionsPanel()
     autoConfirmHelp:SetWidth(420)
     autoConfirmHelp:SetText("Items QuickRoll already has a rule for (rarity rule, override, or an \"Always\" click) always skip this popup. This setting additionally skips it for EVERY bind, including manual rolls with no rule - irreversible once confirmed, so it's off by default.")
 
+    local divider1 = QuickRollUIKit.Divider(panel)
+    divider1:SetPoint("TOPLEFT", autoConfirmHelp, "BOTTOMLEFT", -26, -10)
+    divider1:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
+
     -- Profiles
     local profileHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    profileHeader:SetPoint("TOPLEFT", autoConfirmHelp, "BOTTOMLEFT", -26, -16)
+    profileHeader:SetPoint("TOPLEFT", divider1, "BOTTOMLEFT", 0, -10)
     profileHeader:SetText("Profile (shared settings - assignable per character):")
 
     local profileDropdown = CreateFrame("Frame", "QuickRollProfileDropdown", panel, "UIDropDownMenuTemplate")
@@ -801,8 +805,12 @@ local function BuildOptionsPanel()
     profileShareHelp:SetJustifyH("LEFT")
     profileShareHelp:SetText("Changes below apply immediately to every character currently assigned to this profile, not just this one - click New and switch to it if you want this character's own separate settings.")
 
+    local divider2 = QuickRollUIKit.Divider(panel)
+    divider2:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", -16, -10)
+    divider2:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
+
     local rarityHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    rarityHeader:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", 16, -16)
+    rarityHeader:SetPoint("TOPLEFT", divider2, "BOTTOMLEFT", 16, -10)
     rarityHeader:SetText("By rarity:")
 
     local RARITY_SEGMENTS = {
@@ -840,8 +848,12 @@ local function BuildOptionsPanel()
     local SECTION_GAP = 16
     local LABEL_GAP = 4
 
+    local divider3 = QuickRollUIKit.Divider(panel)
+    divider3:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", -4, -14)
+    divider3:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
+
     local itemHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    itemHeader:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", -4, -24)
+    itemHeader:SetPoint("TOPLEFT", divider3, "BOTTOMLEFT", 0, -10)
     itemHeader:SetText("Specific items (overrides rarity):")
 
     local addLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
