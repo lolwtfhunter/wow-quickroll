@@ -1374,6 +1374,91 @@ Run `/qr test4` twice with a `/reload` between (same protocol as
 the same overall test session. Then check the file for both
 `diagRawsetTest.bar` and `profiles.Default.raritySettings`.
 
+## UPDATE 2027-01-01 (later still): v1.19 came back - test4 (rawset
+## container) ALSO survives; test5 (writing the REAL profile.raritySettings
+## directly, bypassing the button entirely) FAILED, same as the button
+## always has. This is the most important result of the whole
+## investigation - it points at a specific, well-precedented mechanism on
+## this exact client, already documented once before in this file.
+
+Read the live file after the full test4+test5 protocol:
+
+```
+["diagRawsetTest"] = { ["bar"] = "21:17:31" },   -- survived (test4)
+["profiles"] = { ["Default"] = {} },             -- still empty (test5 failed)
+```
+
+`test4` (a `rawset`-created container, matching AceDB's own
+`copyDefaults` pattern exactly, mutated in place on a second run) survived
+fine - rules out `rawset` vs plain assignment as the distinguishing
+factor. `test5` - writing `profile.raritySettings[2] = "greed"` directly
+via a slash command, using the exact same `profile` upvalue the real
+rarity buttons use, with NO button/closure involved at all - still did
+not survive. **This rules out the options-panel button code as the
+cause.** The bug is specifically about writes made through the `profile`
+(`aceDB.profile`) reference itself, no matter how they're triggered.
+
+**The one theory that reconciles every single result in this entire
+investigation, and lines up with already-documented history of this
+exact client**: this project's OWN 2026-12-23 entry already established
+that this "Forever" client's native SavedVariables restore step does not
+reliably complete before an addon's file executes (that's the entire
+reason the original symlink-based restore workaround existed, before
+being removed on 2026-12-25 on the strength of AH QuickPost's comparison).
+AceDB-3.0's `:New("QuickRollSettingsDB", ...)` does `tbl = _G[name]`
+**once**, at file-load time, and caches that table as `aceDB.sv` - and
+from there, `profile` (a module-level upvalue, also captured once,
+never re-fetched) is a reference reached through `aceDB.sv.profiles.
+Default`. If the restore step on this client completes LATE - after
+`AceDB:New()` has already run and grabbed whatever `_G["QuickRollSettingsDB"]`
+was at that moment (nil, or an empty table) - then `_G["QuickRollSettingsDB"]`
+gets REPLACED by the real, disk-loaded table sometime after, while
+`aceDB.sv` (and `profile`, and `db`) are left pointing at the original,
+now-orphaned, no-longer-reachable table. Every write through `profile`
+from that point on mutates an object nothing will ever save again.
+
+**This also explains, in one stroke, why every diagnostic value that DID
+survive, survived**: `/qr test` through `/qr test4` all wrote using the
+literal global name directly in the writing statement
+(`QuickRollSettingsDB.xxx = ...`) - which in Lua always re-reads whatever
+`_G["QuickRollSettingsDB"]` CURRENTLY is, at the moment each line
+executes (there is no hidden caching of a global name reference the way
+there is for a `local` upvalue) - so these always land in the real,
+final, post-restore table, regardless of how early AceDB's own reference
+became stale.
+
+**It also reconciles the AH QuickPost comparison that led to removing the
+original workaround on 2026-12-25, rather than contradicting it**: that
+conclusion ("the native mechanism works fine, AH QuickPost proves it")
+is still correct for AH QuickPost specifically, almost certainly because
+AH QuickPost's own code always reads/writes its SavedVariables via the
+literal global name directly, the same pattern that's worked in every
+`/qr test*` diagnostic here, rather than caching a long-lived local
+reference to it once at load time the way `local profile = aceDB.profile`
+does. Both conclusions can be true at once: the underlying client bug
+(delayed restore) was real and consistent the whole time; it simply only
+bites code that caches a reference across the restore's completion,
+which AceDB-based code does by design and AH QuickPost's own code style
+happens not to.
+
+**v1.20: added `/qr test6`**, a pure read-only check - `aceDB.sv ==
+QuickRollSettingsDB` (a direct table identity comparison, Lua compares
+tables by reference) - run any time, no reload needed, answer prints
+immediately to chat.
+- **If it prints `false`**: confirms the theory outright - `aceDB.sv` is
+  a different, orphaned table from the current global. The fix would be
+  to delay `LibStub("AceDB-3.0"):New(...)` itself - e.g. run it from a
+  `PLAYER_LOGIN` or `ADDON_LOADED`/`PLAYER_ENTERING_WORLD` handler instead
+  of unconditionally at file-load time - so it captures `_G["QuickRollSettingsDB"]`
+  only after this client's own (slow/delayed) restore has actually
+  finished, rather than immediately when the file executes.
+- **If it prints `true`**: the identity theory is wrong despite how well
+  it fits everything else, and this needs yet another angle - worth
+  checking at that point whether the SAME check, run a second time much
+  later in the session (not just once early), ever flips from `true` to
+  `false` mid-session (which would mean the global gets reassigned WHILE
+  already playing, not just during an early load-time race).
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

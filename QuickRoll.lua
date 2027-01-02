@@ -612,6 +612,27 @@ SlashCmdList["QUICKROLL"] = function(msg)
         -- specifically, not AceDB or persistence at all.
         profile.raritySettings[2] = "greed"
         print(PREFIX .. ("diag: set profile.raritySettings[2] = %s directly"):format(tostring(profile.raritySettings[2])))
+    elseif msg == "test6" then
+        -- TEMPORARY diagnostic (v1.20) - tests the one theory that would
+        -- reconcile EVERYTHING seen so far: this client is already known
+        -- (see the 2026-12-23 entry in CLAUDE.md) to have a SavedVariables
+        -- restore step that doesn't reliably complete before an addon's
+        -- own file executes. AceDB-3.0's `:New()` captures `_G[name]`
+        -- ONCE, at file-load time, into `aceDB.sv` (and from there into
+        -- `profile`, a module-level upvalue never re-fetched afterward).
+        -- Every write that's ever survived in this investigation
+        -- (`/qr test`..`test4`) used the literal global name directly in
+        -- the writing statement, which always re-reads whatever
+        -- `QuickRollSettingsDB` CURRENTLY is. Every write that's ever
+        -- failed went through `profile`/`aceDB.sv`. If a delayed restore
+        -- replaces `_G["QuickRollSettingsDB"]` with a DIFFERENT table
+        -- sometime after `:New()` already ran, `aceDB.sv` would be left
+        -- pointing at an orphaned table nothing ever saves - explaining
+        -- every single result so far in one stroke. This is a pure
+        -- read-only identity check - no write, no reload needed, answer
+        -- is immediate in chat.
+        local sameObject = (aceDB.sv == QuickRollSettingsDB)
+        print(PREFIX .. ("diag: aceDB.sv == QuickRollSettingsDB? %s"):format(tostring(sameObject)))
     elseif msg == "test" then
         -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
         -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved
