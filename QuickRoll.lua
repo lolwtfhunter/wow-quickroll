@@ -379,12 +379,29 @@ end
 -- within a couple seconds of it, is a far more specific signal: Blizzard
 -- itself is the one saying "this slot needs a bind confirmation," not an
 -- inferred coincidence.
+-- Reads the popup's ACTUAL rendered text back off whichever StaticPopupN
+-- frame Blizzard just used, instead of reading StaticPopupDialogs[which].text
+-- directly. hooksecurefunc runs AFTER the real StaticPopup_Show, so by this
+-- point Blizzard's own code has already resolved a function-valued .text
+-- (a documented StaticPopup feature: .text can be `function(self, data,
+-- data2) ... end`, called with the popup frame itself, not any args this
+-- hook receives - guessing that call would be fragile) into a plain string
+-- on the visible frame. This covers the function-valued .text case this
+-- file's own comments already called out as this client's likely failure
+-- mode (the "Frayed Abomination Stitching" case), without guessing a call
+-- signature.
+local function GetResolvedPopupText(which)
+    local name = StaticPopup_Visible and StaticPopup_Visible(which)
+    local popup = name and _G[name]
+    local fontString = popup and popup.text
+    return fontString and fontString.GetText and fontString:GetText()
+end
+
 local function IsBindLootPopup(which, data)
     if type(data) ~= "number" then return false end
     if which == "LOOT_BIND" then return "key" end
-    local def = StaticPopupDialogs[which]
-    local text = def and def.text
-    if type(text) == "string" and text:lower():find("bind it to you", 1, true) then
+    local resolvedText = GetResolvedPopupText(which)
+    if resolvedText and resolvedText:lower():find("bind it to you", 1, true) then
         return "text"
     end
     if lastBindConfirmSlot == data and lastBindConfirmTime and (GetTime() - lastBindConfirmTime) < 2 then
@@ -409,10 +426,24 @@ end
 -- second known-good key going forward instead of relying on a fallback
 -- every time.
 local seenBindPopupKeys = {}
+local seenUnmatchedPopupKeys = {}
 
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
     local matchedVia = IsBindLootPopup(which, data)
-    if not matchedVia then return end
+    if not matchedVia then
+        -- Evidence-gathering, not a guess: a popup this close to a real
+        -- LOOT_BIND_CONFIRM event but that none of the three match paths
+        -- caught is worth a one-time trace, since total silence here is
+        -- indistinguishable from "nothing happened" - this is the gap that
+        -- made a past real miss impossible to diagnose from chat alone.
+        if type(data) == "number" and lastBindConfirmTime and (GetTime() - lastBindConfirmTime) < 5
+            and not seenUnmatchedPopupKeys[which] then
+            seenUnmatchedPopupKeys[which] = true
+            print(PREFIX .. ("diag: popup key '%s' (data %s) didn't match the bind-confirm heuristics, but a LOOT_BIND_CONFIRM fired %.1fs ago for slot %s."):format(
+                which, tostring(data), GetTime() - lastBindConfirmTime, tostring(lastBindConfirmSlot)))
+        end
+        return
+    end
     if not db or not profile then return end
 
     if matchedVia ~= "key" and not seenBindPopupKeys[which] then
