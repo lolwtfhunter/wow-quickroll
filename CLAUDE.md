@@ -95,15 +95,25 @@ Two independent reasons, both hard requirements, not just tidiness:
    a Drive-synced folder - is entirely WowSync's concern, in its own
    separate folder, never this repo's.
 
-**Status as of 2027-01-01**: not yet actually linked on the `HUNTER-ROG-PC`
-machine - WoW was running during setup, and `Setup-WowSync.ps1` always
-skips a variant that's currently open rather than touching its live
-files. Pending: close WoW, run `Setup-WowSync.ps1` from `G:\My Drive\
-WowSync\`, then verify `QuickRollSettingsDB`'s live file
-(`WTF\Account\LOLWTFHUNTER\SavedVariables\QuickRoll.lua`) shows up as a
-real `SymbolicLink` targeting into that Drive folder (same check already
-used there for `Baganator.lua`). No QuickRoll-side work is needed for
-this - it's purely a WowSync-side run.
+**Status as of 2027-01-02**: confirmed linked and working on `HUNTER-ROG-PC`.
+Ran `Setup-WowSync.ps1` after closing WoW; `QuickRollSettingsDB`'s live file
+(`WTF\Account\LOLWTFHUNTER\SavedVariables\QuickRoll.lua`) is now a real
+`SymbolicLink` targeting `G:\My Drive\WowSync\_forever_\Account\
+LOLWTFHUNTER\SavedVariables\QuickRoll.lua`, and the content read back
+correctly afterward (both profiles, rarity settings, item override all
+intact - see verification in the 2027-01-01 entry above).
+
+Correction to the note above: `Conflicts-HUNTER-ROG-PC.log` shows this file
+had actually been tracked by WowSync since 2026-12-12, not "never linked
+until now" - every entry for it says "local wins, newer," i.e. each time
+the game saved it, WoW's save behavior replaced the symlink with a plain
+file (expected - see WowSync's own `CLAUDE.md`), and the next auto-heal
+cycle correctly detected the newer local content and re-pushed it to
+Drive, preserving the superseded Drive copy under `_Conflicts\` as a
+safety net. The "not yet linked" framing earlier was just what the live
+file looked like in the gap between a save and the next auto-heal cycle,
+not a sign it had never synced before. No content was ever lost across
+any of these cycles - this is the system working as designed.
 
 ## RESOLVED (2026-12-23): SavedVariables never restored on cold login - a
 ## confirmed WoW Forever client bug, not a QuickRoll bug, not Google Drive
