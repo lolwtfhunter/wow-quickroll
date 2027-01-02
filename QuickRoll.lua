@@ -810,33 +810,36 @@ local function BuildOptionsPanel()
     rarityHeader:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", 16, -16)
     rarityHeader:SetText("By rarity:")
 
+    local RARITY_SEGMENTS = {
+        { value = "off", label = "Off" },
+        { value = "need", label = "Need" },
+        { value = "greed", label = "Greed" },
+        { value = "pass", label = "Pass" },
+    }
+
     local anchor = rarityHeader
     local rarityButtons = {}
     for _, quality in ipairs(QUALITY_ORDER) do
+        local qColor = ITEM_QUALITY_COLORS[quality]
+        local swatch = QuickRollUIKit.Flat(panel, { qColor.r, qColor.g, qColor.b })
+        swatch:SetSize(9, 9)
+        swatch:SetPoint("LEFT", anchor, "BOTTOMLEFT", 4, -14)
+
         local label = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        label:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 4, -10)
-        label:SetWidth(140)
+        label:SetPoint("LEFT", swatch, "RIGHT", 6, 0)
+        label:SetWidth(125)
         label:SetJustifyH("LEFT")
         label:SetText(QUALITY_LABEL[quality])
 
-        local cycleButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-        cycleButton:SetSize(80, 22)
-        cycleButton:SetPoint("LEFT", label, "RIGHT", 8, 0)
-        local current = profile.raritySettings[quality] or "off"
-        cycleButton:SetText(current == "off" and "Off" or ROLL_LABEL[current])
-        cycleButton:SetScript("OnClick", function(self)
-            local cur = profile.raritySettings[quality] or "off"
-            local idx = 1
-            for i, v in ipairs(CYCLE_ORDER) do
-                if v == cur then idx = i break end
-            end
-            local nextChoice = CYCLE_ORDER[(idx % #CYCLE_ORDER) + 1]
-            profile.raritySettings[quality] = nextChoice
-            self:SetText(nextChoice == "off" and "Off" or ROLL_LABEL[nextChoice])
+        local segmented = QuickRollUIKit.Segmented(panel, RARITY_SEGMENTS, 200)
+        segmented:SetPoint("LEFT", label, "RIGHT", 8, 0)
+        segmented:SetValue(profile.raritySettings[quality] or "off")
+        segmented:SetCallback(function(value)
+            profile.raritySettings[quality] = value
         end)
 
-        rarityButtons[quality] = cycleButton
-        anchor = label
+        rarityButtons[quality] = segmented
+        anchor = swatch
     end
 
     local itemHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -897,8 +900,7 @@ local function BuildOptionsPanel()
         promptButton:SetChecked(db.promptOnUnhandledRoll)
         autoConfirmBindButton:SetChecked(db.autoConfirmBind)
         for quality, btn in pairs(rarityButtons) do
-            local cur = profile.raritySettings[quality] or "off"
-            btn:SetText(cur == "off" and "Off" or ROLL_LABEL[cur])
+            btn:SetValue(profile.raritySettings[quality] or "off")
         end
         RefreshItemList(listContent)
         UIDropDownMenu_SetText(profileDropdown, activeProfileName)
