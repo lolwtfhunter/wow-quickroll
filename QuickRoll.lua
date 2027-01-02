@@ -559,6 +559,29 @@ SlashCmdList["QUICKROLL"] = function(msg)
             },
         }
         print(PREFIX .. "diag: wrote diagNestTest (3 levels deep)")
+    elseif msg == "test3" then
+        -- TEMPORARY diagnostic (v1.18) - test2 proved a FRESH top-level
+        -- assignment of a nested table survives fine, even 3 levels deep.
+        -- The one thing raritySettings has that none of the earlier
+        -- diagnostics reproduced: the table already EXISTED (created
+        -- empty by AceDB's copyDefaults at load time), and the click only
+        -- MUTATES it in place (profile.raritySettings[q] = x) - it never
+        -- reassigns raritySettings, profiles.Default, or anything above
+        -- it, this session. This tests exactly that pattern: run `/qr
+        -- test3` once (creates diagMutateTest fresh this session - not
+        -- the real test yet), /reload, then run `/qr test3` AGAIN in the
+        -- new session (this time diagMutateTest already exists from disk,
+        -- so only .foo gets mutated in place, nothing at or above
+        -- diagMutateTest itself gets reassigned) - /reload once more and
+        -- check whether THIS second change survived.
+        if type(QuickRollSettingsDB.diagMutateTest) ~= "table" then
+            QuickRollSettingsDB.diagMutateTest = {}
+            print(PREFIX .. "diag: created diagMutateTest fresh (first run - reload, then run /qr test3 again)")
+        else
+            print(PREFIX .. "diag: diagMutateTest already existed - mutating .foo in place")
+        end
+        QuickRollSettingsDB.diagMutateTest.foo = date("%H:%M:%S")
+        print(PREFIX .. ("diag: diagMutateTest.foo = %s"):format(QuickRollSettingsDB.diagMutateTest.foo))
     elseif msg == "test" then
         -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
         -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved

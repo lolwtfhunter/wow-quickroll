@@ -1225,6 +1225,79 @@ time), `/reload`, then check the live file for `diagNestTest`:
 Remove `/qr test`/`/qr test2` and the v1.15/v1.16 diagnostic state once
 this is resolved.
 
+## UPDATE 2027-01-01 (later still): v1.17's result came back - the
+## nesting-depth theory is dead. v1.18 tests a narrower, better-fitting
+## theory instead: mutating a table that already existed vs. assigning a
+## fresh one.
+
+Read the live file directly after the user's test:
+
+```
+["diagNestTest"] = {
+  ["level2"] = {
+    ["level3"] = "hello-21:06:39",
+  },
+},
+```
+
+Fully intact, 3 levels deep, exactly the same shape/depth as
+`profiles.Default.raritySettings`. This rules out a nesting-depth limit
+outright - a freshly-assigned nested table saves correctly no matter how
+deep.
+
+**What's left, now that depth is ruled out**: every single value ever
+confirmed to survive (`diagTestMarker`, `diagRaritySettingsCountAtLogout`,
+`diagNestTest`, and originally `profileKeys`/`global.defaultBindSet` from
+AceDB's own `:New()`) was created with a fresh `=` assignment during the
+session it was saved. The one thing `raritySettings` has that none of
+these diagnostics have reproduced yet: AceDB's `copyDefaults` creates it
+as an EMPTY table at load time (`rawset(dest, "raritySettings", {})`),
+and the rarity-button click only ever MUTATES that already-existing table
+in place (`profile.raritySettings[quality] = nextChoice`) - it never
+reassigns `raritySettings` itself, or `profiles.Default`, or anything
+above it, during the session. **New, better-fitting theory: this
+client's save mechanism may only pick up a key that was freshly assigned
+at some level during the session, not a pre-existing table that's only
+had its contents mutated in place without ever reassigning a reference to
+it.**
+
+**v1.18: added `/qr test3`**, designed to isolate exactly that, requiring
+two separate runs across a reload to be a valid test:
+1. First run (this session): `QuickRollSettingsDB.diagMutateTest` doesn't
+   exist yet, so it gets created fresh (`= {}`) and `.foo` set in the same
+   breath - this run alone doesn't distinguish anything new yet (it's
+   still "a fresh assignment this session," same as `diagNestTest`).
+   `/reload` after this first run.
+2. Second run (the NEW session): `diagMutateTest` now already exists,
+   restored from disk - the code takes the `else` branch this time, ONLY
+   mutating `.foo` on the already-loaded table, never reassigning
+   `diagMutateTest` (or anything above it) this session. This is the
+   actual repro of `raritySettings`' exact situation. `/reload` again
+   after this second run, then check the file for `diagMutateTest.foo`'s
+   value:
+   - **If it shows the SECOND run's timestamp**: mutating a pre-existing
+     table in place survives fine too - this theory is also wrong, and
+     whatever's actually different about `raritySettings` specifically
+     still isn't found (would need to look at AceDB's own profile-section
+     handling more specifically next, not generic table mechanics).
+   - **If it shows the FIRST run's timestamp (i.e. the second run's
+     change to `.foo` was silently lost, even though the table itself is
+     still there)**: strong confirmation - this client's save mechanism
+     doesn't pick up in-place mutations of a table that already existed
+     before the session started, only fresh top-level assignments. The
+     real fix would then be to make every write to `raritySettings` (and
+     `itemOverrides`) go through a full top-level reassignment instead of
+     a nested mutation - e.g. `profile.raritySettings = CopyWithChange
+     (profile.raritySettings, quality, nextChoice)` instead of `profile.
+     raritySettings[quality] = nextChoice`, or more simply,
+     unconditionally reassigning `QuickRollSettingsDB.profiles` (or at
+     least `QuickRollSettingsDB.profiles[activeProfileName]`) to itself
+     right after every mutation, to force whatever change-detection this
+     client uses to notice it.
+
+Needs two test runs with a `/reload` between them (not just one) to be
+meaningful - make sure that's done before reading the result.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
