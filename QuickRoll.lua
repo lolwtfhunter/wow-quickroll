@@ -488,20 +488,15 @@ local function CreateItemRow(parent, itemID, choice, onRemove)
     removeButton:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     removeButton:SetScript("OnClick", function() onRemove(itemID) end)
 
-    local actionButton = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    actionButton:SetSize(60, 20)
+    local actionButton = QuickRollUIKit.Segmented(row, {
+        { value = "need", label = "Need" },
+        { value = "greed", label = "Greed" },
+        { value = "pass", label = "Pass" },
+    }, 96)
     actionButton:SetPoint("RIGHT", removeButton, "LEFT", -4, 0)
-    actionButton:SetText(ROLL_LABEL[choice] or "Greed")
-    actionButton:SetScript("OnClick", function(self)
-        local order = { "need", "greed", "pass" }
-        local cur = profile.itemOverrides[itemID] or "greed"
-        local idx = 1
-        for i, v in ipairs(order) do
-            if v == cur then idx = i break end
-        end
-        local nextChoice = order[(idx % #order) + 1]
-        profile.itemOverrides[itemID] = nextChoice
-        self:SetText(ROLL_LABEL[nextChoice])
+    actionButton:SetValue(choice or "greed")
+    actionButton:SetCallback(function(value)
+        profile.itemOverrides[itemID] = value
     end)
 
     local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -842,29 +837,43 @@ local function BuildOptionsPanel()
         anchor = swatch
     end
 
+    local SECTION_GAP = 16
+    local LABEL_GAP = 4
+
     local itemHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     itemHeader:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", -4, -24)
     itemHeader:SetText("Specific items (overrides rarity):")
 
+    local addLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    addLabel:SetPoint("TOPLEFT", itemHeader, "BOTTOMLEFT", 6, -SECTION_GAP)
+    addLabel:SetText("Paste an item link, or type an item name/ID, then Enter:")
+
     local addBox = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
     addBox:SetSize(220, 20)
     addBox:SetAutoFocus(false)
-    addBox:SetPoint("TOPLEFT", itemHeader, "BOTTOMLEFT", 6, -10)
+    addBox:SetPoint("TOPLEFT", addLabel, "BOTTOMLEFT", 0, -LABEL_GAP)
 
-    local addLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    addLabel:SetPoint("BOTTOMLEFT", addBox, "TOPLEFT", 0, 2)
-    addLabel:SetText("Paste an item link, or type an item name/ID, then Enter:")
-
-    local listFrame = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    local listFrame = CreateFrame("Frame", nil, panel)
     listFrame:SetSize(280, 180)
     listFrame:SetPoint("TOPLEFT", addBox, "BOTTOMLEFT", -6, -16)
-    listFrame:SetBackdrop({
-        bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    listFrame:SetBackdropColor(0, 0, 0, 0.5)
+
+    local listBg = QuickRollUIKit.Flat(listFrame, QuickRollUIKit.Colors.background)
+    listBg:SetAllPoints(listFrame)
+
+    for _, edge in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+        local line = QuickRollUIKit.Flat(listFrame, QuickRollUIKit.Colors.divider)
+        if edge == "TOP" or edge == "BOTTOM" then
+            line:SetHeight(1)
+            line:SetPoint("LEFT", listFrame, "LEFT", 0, 0)
+            line:SetPoint("RIGHT", listFrame, "RIGHT", 0, 0)
+            line:SetPoint(edge, listFrame, edge, 0, 0)
+        else
+            line:SetWidth(1)
+            line:SetPoint("TOP", listFrame, "TOP", 0, 0)
+            line:SetPoint("BOTTOM", listFrame, "BOTTOM", 0, 0)
+            line:SetPoint(edge, listFrame, edge, 0, 0)
+        end
+    end
 
     local listScroll = CreateFrame("ScrollFrame", nil, listFrame, "UIPanelScrollFrameTemplate")
     listScroll:SetPoint("TOPLEFT", 6, -6)
