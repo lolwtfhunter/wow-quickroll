@@ -423,8 +423,11 @@ hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
 
     local hasRule, reason = SlotHasQuickRollRule(data)
     if db.autoConfirmBind or hasRule then
+        local link = GetLootSlotLink and GetLootSlotLink(data)
         StaticPopup_Hide(which)
         ConfirmLootSlot(data)
+        print(PREFIX .. ("Auto-confirmed bind prompt: %s (matched via %s; %s)"):format(
+            link or ("item in slot " .. tostring(data)), matchedVia, hasRule and reason or "general auto-confirm setting"))
     else
         print(PREFIX .. ("Didn't auto-confirm the bind prompt (popup key: %s): %s."):format(which, reason))
     end
