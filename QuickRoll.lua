@@ -146,33 +146,44 @@ aceDB:RegisterCallback("OnProfileChanged", OnProfileChanged)
 aceDB:RegisterCallback("OnProfileCopied", OnProfileChanged)
 aceDB:RegisterCallback("OnProfileReset", OnProfileChanged)
 
--- TEMPORARY diagnostic (v1.14) - NOT a permanent instrumentation layer,
--- just one print at the one moment that matters, removed again once this
--- specific question is answered either way. /dump is confirmed non-
--- functional on this client (it echoes the typed text back instead of
--- evaluating it - not a signal about real game state), so this is a
--- direct chat print instead. AceDB-3.0's own logoutHandler (registered at
--- library load, before this file runs) calls db:RegisterDefaults(nil) on
--- every PLAYER_LOGOUT/reload, which strips any profile value that equals
--- its own default - but per the library's own removeDefaults() source, a
--- REAL non-default value (e.g. raritySettings[2]="greed") should survive
--- that strip. This frame registers its PLAYER_LOGOUT handler after
--- AceDB's own, so it fires after that cleanup runs, telling us directly
--- whether the data is already gone by then (cleanup bug) or still present
--- (meaning the loss happens later, in the native save step itself).
+-- TEMPORARY diagnostic (v1.15) - NOT a permanent instrumentation layer,
+-- removed again once this specific question is answered either way.
+-- /dump is confirmed non-functional on this client (it echoes the typed
+-- text back instead of evaluating it). v1.14's approach (print() directly
+-- inside the PLAYER_LOGOUT handler) turned out to be unobservable too -
+-- screen recordings confirmed the UI tears down within a single frame of
+-- /reload being submitted, before any such print ever gets a chance to
+-- render, and it also wasn't present in the chat scrollback after the
+-- reload completed (checked directly - the old session's last line is
+-- immediately followed by the new session's first addon-load line, no
+-- diag line between them).
+--
+-- v1.15 instead writes the count into QuickRollSettingsDB itself (a
+-- sibling key, same global that's already proven to reliably save/load
+-- every other session - profileKeys and defaultBindSet both survive
+-- correctly) during PLAYER_LOGOUT, then PRINTS that stored value back out
+-- at the START of the *next* load - turning "was it still there right
+-- after AceDB's own cleanup" into an ordinary load-time message, which we
+-- already know is visible and persists (the existing "QuickRoll: Loaded
+-- ..." line proves that).
+if QuickRollSettingsDB.diagRaritySettingsCountAtLogout ~= nil then
+    local n = QuickRollSettingsDB.diagRaritySettingsCountAtLogout
+    print(PREFIX .. ("diag: raritySettings had %d entr%s at last logout"):format(
+        n, n == 1 and "y" or "ies"))
+    QuickRollSettingsDB.diagRaritySettingsCountAtLogout = nil
+end
+
 do
     local diagFrame = CreateFrame("Frame")
     diagFrame:RegisterEvent("PLAYER_LOGOUT")
     diagFrame:SetScript("OnEvent", function()
         local count = 0
         if profile and profile.raritySettings then
-            for quality, choice in pairs(profile.raritySettings) do
+            for _ in pairs(profile.raritySettings) do
                 count = count + 1
-                print(PREFIX .. ("diag: raritySettings[%s]=%s"):format(tostring(quality), tostring(choice)))
             end
         end
-        print(PREFIX .. ("diag: %d raritySettings entr%s in '%s' at logout"):format(
-            count, count == 1 and "y" or "ies", activeProfileName))
+        QuickRollSettingsDB.diagRaritySettingsCountAtLogout = count
     end)
 end
 

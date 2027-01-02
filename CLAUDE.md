@@ -1013,24 +1013,64 @@ crashes" failure mode entirely). Chat history survives a `/reload`
 (already confirmed true earlier in this investigation), so the printed
 line(s) will still be readable right after reloading.
 
+**v1.14's print-at-PLAYER_LOGOUT approach didn't work - not because the
+theory was wrong, but because the message was never observable.** Tested
+via screen recording (extracted at native 30fps around the exact
+/reload moment): the UI tears down within a single frame of submitting
+`/reload` - no intermediate frame ever showed updated chat text, and
+critically, **the message wasn't in the chat scrollback after the reload
+completed either** - directly confirmed by screenshot: the old session's
+very last chat line is immediately followed by the new session's first
+addon-load line, with no `diag:` line between them. Whatever makes chat
+history generally survive a `/reload` on this client (confirmed true
+multiple times earlier in this investigation) apparently doesn't apply to
+a `print()` called from inside the `PLAYER_LOGOUT` handler itself - the
+message is lost before it can be persisted/rendered, not proof that the
+handler didn't run.
+
+**v1.15: moved the diagnostic off chat entirely, onto the one thing we
+know actually persists - `QuickRollSettingsDB` itself.** The
+`PLAYER_LOGOUT` handler now writes the `raritySettings` entry count into
+`QuickRollSettingsDB.diagRaritySettingsCountAtLogout` (a plain sibling
+key, same global that's already proven reliable for `profileKeys`/
+`defaultBindSet` - AceDB's own cleanup only touches its own registered
+sections, never unknown sibling keys, confirmed by source reading
+multiple times in this file already). At the START of the *next* load,
+that stored value gets printed as an ordinary load-time chat message
+(`QuickRoll: diag: raritySettings had N entries at last logout`) and
+immediately cleared - turning an unobservable mid-teardown print into a
+completely ordinary, already-proven-visible load message.
+
 **Next step, not yet done**: repeat the exact same test (click Green to
-Greed, confirm the button label changes, `/reload`), then read the chat
-log for the `diag:` lines this fires. If it shows the entry is STILL
-present at that point (`1 raritySettings entries`), the loss happens
-AFTER AceDB's own cleanup - i.e. in the native save/serialize step
-itself, something genuinely client-specific and probably not fixable from
-this addon's code at all (would need a different named global or a
-completely different save strategy, picking up the "AH QuickPost doesn't
-have this problem" comparison again, more carefully this time - check
-whether AH QuickPost's persisted settings are ALL simple/flat values or
-whether it also has array/table-shaped per-profile data that could be
-hitting the same thing unnoticed). If it shows zero entries already at
-logout time, that means `removeDefaults` (or something adjacent to it) IS
-wiping real data incorrectly, despite this file's own reading of its
-source saying it shouldn't - re-read `removeDefaults` and `copyDefaults`
-even more carefully in that case, since something in that reasoning above
-would then be confirmed wrong. Remove the v1.14 diagnostic block entirely
-once this is answered, regardless of which way it points.
+Greed, confirm the button label changes, `/reload`), then read the NEW
+session's early chat messages for this `diag:` line. Three possible
+outcomes, each pointing somewhere different:
+- **Shows "1 entries"**: the data was still correctly in memory right
+  after AceDB's own `RegisterDefaults(nil)`/`removeDefaults` cleanup ran -
+  the loss happens later, in the native save/serialize step itself.
+  Something genuinely client-specific, not fixable from this addon's own
+  code in the usual way - would need a different persistence strategy
+  entirely (revisit the "AH QuickPost doesn't have this problem"
+  comparison more carefully: check whether AH QuickPost's persisted data
+  is ALL simple/flat values, or whether it also has array/table-shaped
+  per-profile data surviving fine - that comparison would tell us whether
+  this is specific to non-flat/numeric-keyed table values).
+- **Shows "0 entries"**: `removeDefaults` (or something adjacent to it) IS
+  wiping real, non-default data - contradicting this file's own earlier
+  reading of the library's source, meaning that reading needs to be
+  redone more carefully, since something in the reasoning above would
+  then be confirmed wrong.
+- **No `diag:` line appears at all** (the stored value itself didn't
+  survive either): the loss isn't specific to AceDB/profile data at
+  all - even a plain top-level sibling key written during
+  `PLAYER_LOGOUT` doesn't make it to disk. That would point at something
+  about *writing during logout specifically* being broken on this client,
+  independent of AceDB entirely - a significant, different finding,
+  worth testing in isolation next (e.g. a value set well before logout,
+  not inside the `PLAYER_LOGOUT` handler itself).
+
+Remove the v1.15 diagnostic block entirely once this is answered,
+regardless of which way it points.
 
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
