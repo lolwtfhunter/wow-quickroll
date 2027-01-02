@@ -51,47 +51,6 @@ local function GetAceCharKey()
     return UnitNameUnmodified("player") .. " - " .. GetRealmName()
 end
 
-if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
-
--- One-time migration from the old hand-rolled QuickRollSettingsDB shape
--- (flat enabled/promptOnUnhandledRoll/autoConfirmBind/defaultBindSet, plus
--- a profiles/charProfile/defaultProfile trio) into the shape AceDB-3.0
--- expects, on the SAME SavedVariables global, before handing it to AceDB -
--- so upgrading from v1.7 doesn't lose anything. Only runs once: the "needs
--- migration" signal is the old flat `enabled` field still being present at
--- the top level, which AceDB itself never writes there.
-if type(QuickRollSettingsDB) == "table" and QuickRollSettingsDB.enabled ~= nil and not QuickRollSettingsDB.profileKeys then
-    local old = QuickRollSettingsDB
-    old.global = old.global or {}
-    old.global.enabled = old.enabled
-    old.global.promptOnUnhandledRoll = old.promptOnUnhandledRoll
-    old.global.autoConfirmBind = old.autoConfirmBind
-    old.global.defaultBindSet = old.defaultBindSet
-    old.enabled, old.promptOnUnhandledRoll, old.autoConfirmBind, old.defaultBindSet = nil, nil, nil, nil
-
-    -- old.profiles is already the exact shape AceDB expects (name ->
-    -- {raritySettings=.., itemOverrides=..}) - left as-is, AceDB picks it
-    -- up directly as its own `self.profiles`.
-
-    -- Carry over THIS character's current profile assignment specifically -
-    -- the old and new per-character key formats differ (old: "Name-Realm",
-    -- AceDB's own: "Name - Realm"), so a blanket dictionary copy can't map
-    -- every character losslessly, but the one that matters right now (the
-    -- character actually logging in) can be computed directly from both
-    -- formulas and carried across.
-    if old.charProfile then
-        local oldKey = (UnitName("player") or "?") .. "-" .. (NonEmpty(GetRealmName()) or "?")
-        local assigned = old.charProfile[oldKey]
-        if assigned and old.profiles and old.profiles[assigned] then
-            old.profileKeys = old.profileKeys or {}
-            old.profileKeys[GetAceCharKey()] = assigned
-        end
-        old.charProfile = nil
-    end
-    old.defaultProfile = nil
-    print(PREFIX .. "Migrated your existing settings to a more reliable save system - everything should look the same, but let us know if something's off.")
-end
-
 local defaults = {
     global = {
         enabled = true,
@@ -105,33 +64,27 @@ local defaults = {
     },
 }
 
--- Captured before AceDB's :New() touches anything, so "Make Default" below
--- can tell a genuinely-new character (never assigned a profile before) from
--- one just re-logging in - AceDB itself always defaults new characters to
--- the literal profile named "Default" (passing `true` as the 3rd argument
--- to :New() below means exactly that), but QuickRoll's own "Make Default"
--- button lets the player redirect that to a different profile of their
--- choosing, same as the old hand-rolled version did. Previously used a
--- realm-based formula that never matched AceDB's real key on this client
--- (see `GetAceCharKey` above) - `isFirstLoginForThisCharacter` was
--- silently always true for every character, every login, which would have
--- made "Make Default" force EVERY login back onto the preferred profile,
--- discarding whatever profile was actually active, the instant that
--- feature was ever used.
-local aceCharKey = GetAceCharKey()
-local isFirstLoginForThisCharacter = not (type(QuickRollSettingsDB) == "table"
-    and QuickRollSettingsDB.profileKeys and QuickRollSettingsDB.profileKeys[aceCharKey])
-
-local aceDB = LibStub("AceDB-3.0"):New("QuickRollSettingsDB", defaults, true)
-local db = aceDB.global
-
-if isFirstLoginForThisCharacter and db.preferredDefaultProfile
-    and db.preferredDefaultProfile ~= "Default" and aceDB.profiles[db.preferredDefaultProfile] then
-    aceDB:SetProfile(db.preferredDefaultProfile)
-end
-
-local profile = aceDB.profile
-local activeProfileName = aceDB:GetCurrentProfile()
+-- aceDB/db/profile/activeProfileName are declared here - before every
+-- closure in this file that reads them - but only given their real values
+-- inside InitializeAddon(), near the end of this file, once this client's
+-- SavedVariables restore has been confirmed to have actually settled.
+--
+-- Root cause (found 2027-01-01, see CLAUDE.md's full investigation):
+-- this client's SavedVariables restore does not reliably complete before
+-- an addon's own file executes. Calling AceDB-3.0's :New() unconditionally
+-- at ordinary file-load time - the standard, normally-correct pattern -
+-- captured a reference to whatever QuickRollSettingsDB happened to be at
+-- that exact moment (a pre-restore table), which then got silently
+-- replaced by the real, disk-loaded table moments later. Every write made
+-- through that cached reference for the rest of the session mutated the
+-- orphaned pre-restore table, which nothing ever saves again - while the
+-- UI, in-memory reads, and everything else all looked completely correct,
+-- since they all went through the same now-orphaned reference
+-- consistently. Confirmed directly via `aceDB.sv == QuickRollSettingsDB`
+-- printing `false` after a normal login. Waiting for the global's
+-- identity to settle before ever creating the AceDB instance closes this
+-- gap at its source, rather than patching around it after the fact.
+local aceDB, db, profile, activeProfileName
 
 -- Assigned once the options panel is built; safe no-op default so an early
 -- profile-change callback (shouldn't happen, but just in case) never errors.
@@ -141,50 +94,6 @@ local function OnProfileChanged(_, _, newName)
     profile = aceDB.profile
     activeProfileName = aceDB:GetCurrentProfile()
     RefreshOptionsUI()
-end
-aceDB:RegisterCallback("OnProfileChanged", OnProfileChanged)
-aceDB:RegisterCallback("OnProfileCopied", OnProfileChanged)
-aceDB:RegisterCallback("OnProfileReset", OnProfileChanged)
-
--- TEMPORARY diagnostic (v1.15) - NOT a permanent instrumentation layer,
--- removed again once this specific question is answered either way.
--- /dump is confirmed non-functional on this client (it echoes the typed
--- text back instead of evaluating it). v1.14's approach (print() directly
--- inside the PLAYER_LOGOUT handler) turned out to be unobservable too -
--- screen recordings confirmed the UI tears down within a single frame of
--- /reload being submitted, before any such print ever gets a chance to
--- render, and it also wasn't present in the chat scrollback after the
--- reload completed (checked directly - the old session's last line is
--- immediately followed by the new session's first addon-load line, no
--- diag line between them).
---
--- v1.15 instead writes the count into QuickRollSettingsDB itself (a
--- sibling key, same global that's already proven to reliably save/load
--- every other session - profileKeys and defaultBindSet both survive
--- correctly) during PLAYER_LOGOUT, then PRINTS that stored value back out
--- at the START of the *next* load - turning "was it still there right
--- after AceDB's own cleanup" into an ordinary load-time message, which we
--- already know is visible and persists (the existing "QuickRoll: Loaded
--- ..." line proves that).
-if QuickRollSettingsDB.diagRaritySettingsCountAtLogout ~= nil then
-    local n = QuickRollSettingsDB.diagRaritySettingsCountAtLogout
-    print(PREFIX .. ("diag: raritySettings had %d entr%s at last logout"):format(
-        n, n == 1 and "y" or "ies"))
-    QuickRollSettingsDB.diagRaritySettingsCountAtLogout = nil
-end
-
-do
-    local diagFrame = CreateFrame("Frame")
-    diagFrame:RegisterEvent("PLAYER_LOGOUT")
-    diagFrame:SetScript("OnEvent", function()
-        local count = 0
-        if profile and profile.raritySettings then
-            for _ in pairs(profile.raritySettings) do
-                count = count + 1
-            end
-        end
-        QuickRollSettingsDB.diagRaritySettingsCountAtLogout = count
-    end)
 end
 
 local function GetProfileNames()
@@ -314,7 +223,7 @@ local function HideAlwaysRowForRoll(rollID)
 end
 
 local function TryAttachAlwaysRow(rollID, itemID, link, name, attempts)
-    if not db.promptOnUnhandledRoll then return end
+    if not db or not db.promptOnUnhandledRoll then return end
 
     for i = 1, GROUP_LOOT_FRAME_COUNT do
         local nativeFrame = _G["GroupLootFrame" .. i]
@@ -359,7 +268,7 @@ rollFrame:SetScript("OnEvent", function(self, event, rollID)
         return
     end
 
-    if not db.enabled then return end
+    if not db or not db.enabled then return end
 
     local function TryDecide(attempts)
         local _, name, _, quality, _, canNeed, canGreed = GetLootRollItemInfo(rollID)
@@ -505,6 +414,7 @@ local seenBindPopupKeys = {}
 hooksecurefunc("StaticPopup_Show", function(which, text_arg1, text_arg2, data)
     local matchedVia = IsBindLootPopup(which, data)
     if not matchedVia then return end
+    if not db or not profile then return end
 
     if matchedVia ~= "key" and not seenBindPopupKeys[which] then
         seenBindPopupKeys[which] = true
@@ -536,6 +446,10 @@ local optionsPanelFrame
 SLASH_QUICKROLL1 = "/qr"
 SLASH_QUICKROLL2 = "/quickroll"
 SlashCmdList["QUICKROLL"] = function(msg)
+    if not aceDB then
+        print(PREFIX .. "Still loading - try again in a moment.")
+        return
+    end
     msg = (msg or ""):lower():trim()
     if msg == "on" then
         db.enabled = true
@@ -543,106 +457,6 @@ SlashCmdList["QUICKROLL"] = function(msg)
     elseif msg == "off" then
         db.enabled = false
         print(PREFIX .. "Disabled.")
-    elseif msg == "test2" then
-        -- TEMPORARY diagnostic (v1.17) - isolates whether this client's
-        -- native save has a nesting-depth problem specifically. `/qr test`
-        -- (a depth-1 plain key) already confirmed mid-session writes
-        -- survive fine; profiles.Default.raritySettings (depth 3 from
-        -- QuickRollSettingsDB: profiles -> Default -> raritySettings,
-        -- with quality->choice entries a 4th level down) never has. This
-        -- writes an isolated, AceDB-independent table of the same shape/
-        -- depth directly as a sibling key, so a reload can show exactly
-        -- which depth level survives and which doesn't.
-        QuickRollSettingsDB.diagNestTest = {
-            level2 = {
-                level3 = "hello-" .. date("%H:%M:%S"),
-            },
-        }
-        print(PREFIX .. "diag: wrote diagNestTest (3 levels deep)")
-    elseif msg == "test3" then
-        -- TEMPORARY diagnostic (v1.18) - test2 proved a FRESH top-level
-        -- assignment of a nested table survives fine, even 3 levels deep.
-        -- The one thing raritySettings has that none of the earlier
-        -- diagnostics reproduced: the table already EXISTED (created
-        -- empty by AceDB's copyDefaults at load time), and the click only
-        -- MUTATES it in place (profile.raritySettings[q] = x) - it never
-        -- reassigns raritySettings, profiles.Default, or anything above
-        -- it, this session. This tests exactly that pattern: run `/qr
-        -- test3` once (creates diagMutateTest fresh this session - not
-        -- the real test yet), /reload, then run `/qr test3` AGAIN in the
-        -- new session (this time diagMutateTest already exists from disk,
-        -- so only .foo gets mutated in place, nothing at or above
-        -- diagMutateTest itself gets reassigned) - /reload once more and
-        -- check whether THIS second change survived.
-        if type(QuickRollSettingsDB.diagMutateTest) ~= "table" then
-            QuickRollSettingsDB.diagMutateTest = {}
-            print(PREFIX .. "diag: created diagMutateTest fresh (first run - reload, then run /qr test3 again)")
-        else
-            print(PREFIX .. "diag: diagMutateTest already existed - mutating .foo in place")
-        end
-        QuickRollSettingsDB.diagMutateTest.foo = date("%H:%M:%S")
-        print(PREFIX .. ("diag: diagMutateTest.foo = %s"):format(QuickRollSettingsDB.diagMutateTest.foo))
-    elseif msg == "test4" then
-        -- TEMPORARY diagnostic (v1.19) - test3 proved mutating an already-
-        -- existing PLAIN table in place survives fine. The one remaining
-        -- difference: profile.raritySettings' own CONTAINER was created
-        -- via AceDB's copyDefaults using rawset(dest, k, {}), not a plain
-        -- `=` assignment like diagMutateTest's container. Reproduces that
-        -- exact creation method directly, outside AceDB entirely, to test
-        -- whether rawset-created containers behave differently. Same two-
-        -- run protocol as test3: run once, /reload, run again, /reload,
-        -- then check diagRawsetTest.bar.
-        if type(QuickRollSettingsDB.diagRawsetTest) ~= "table" then
-            rawset(QuickRollSettingsDB, "diagRawsetTest", {})
-            print(PREFIX .. "diag: rawset-created diagRawsetTest fresh (first run - reload, then run /qr test4 again)")
-        else
-            print(PREFIX .. "diag: diagRawsetTest already existed - mutating .bar in place")
-        end
-        QuickRollSettingsDB.diagRawsetTest.bar = date("%H:%M:%S")
-        print(PREFIX .. ("diag: diagRawsetTest.bar = %s"):format(QuickRollSettingsDB.diagRawsetTest.bar))
-    elseif msg == "test5" then
-        -- TEMPORARY diagnostic (v1.19) - the single most direct remaining
-        -- test: write into the REAL profile.raritySettings table (the
-        -- exact one the rarity buttons themselves write to, same `profile`
-        -- upvalue used everywhere else in this file) via a slash command
-        -- instead of a button click. If this ALSO fails to survive, the
-        -- bug is specifically about this AceDB-managed table, not about
-        -- the UI button/closure. If this SURVIVES while the button click
-        -- doesn't, the bug is in the options panel's button code/closures
-        -- specifically, not AceDB or persistence at all.
-        profile.raritySettings[2] = "greed"
-        print(PREFIX .. ("diag: set profile.raritySettings[2] = %s directly"):format(tostring(profile.raritySettings[2])))
-    elseif msg == "test6" then
-        -- TEMPORARY diagnostic (v1.20) - tests the one theory that would
-        -- reconcile EVERYTHING seen so far: this client is already known
-        -- (see the 2026-12-23 entry in CLAUDE.md) to have a SavedVariables
-        -- restore step that doesn't reliably complete before an addon's
-        -- own file executes. AceDB-3.0's `:New()` captures `_G[name]`
-        -- ONCE, at file-load time, into `aceDB.sv` (and from there into
-        -- `profile`, a module-level upvalue never re-fetched afterward).
-        -- Every write that's ever survived in this investigation
-        -- (`/qr test`..`test4`) used the literal global name directly in
-        -- the writing statement, which always re-reads whatever
-        -- `QuickRollSettingsDB` CURRENTLY is. Every write that's ever
-        -- failed went through `profile`/`aceDB.sv`. If a delayed restore
-        -- replaces `_G["QuickRollSettingsDB"]` with a DIFFERENT table
-        -- sometime after `:New()` already ran, `aceDB.sv` would be left
-        -- pointing at an orphaned table nothing ever saves - explaining
-        -- every single result so far in one stroke. This is a pure
-        -- read-only identity check - no write, no reload needed, answer
-        -- is immediate in chat.
-        local sameObject = (aceDB.sv == QuickRollSettingsDB)
-        print(PREFIX .. ("diag: aceDB.sv == QuickRollSettingsDB? %s"):format(tostring(sameObject)))
-    elseif msg == "test" then
-        -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
-        -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved
-        -- at all - just a plain table field set from a slash command,
-        -- same mechanism profileKeys/global already use successfully)
-        -- survives a reload. Run `/qr test` mid-session, then /reload -
-        -- whoever reads the live SavedVariables file after can check
-        -- diagTestMarker directly; no need to catch anything in chat.
-        QuickRollSettingsDB.diagTestMarker = date("%H:%M:%S")
-        print(PREFIX .. ("diag: set diagTestMarker to %s"):format(QuickRollSettingsDB.diagTestMarker))
     else
         if Settings and Settings.OpenToCategory and optionsCategory then
             Settings.OpenToCategory(optionsCategory.ID)
@@ -812,10 +626,11 @@ function QuickRoll_AddHoveredItemKey()
     EasyMenu(menuList, addItemMenuFrame, "cursor", 0, 0, "MENU")
 end
 
--- Auto-assign a default key the first time this addon ever runs.
-local bindLoader = CreateFrame("Frame")
-bindLoader:RegisterEvent("PLAYER_LOGIN")
-bindLoader:SetScript("OnEvent", function()
+-- Auto-assign a default key the first time this addon ever runs. Called
+-- from InitializeAddon() once `db` is real, rather than its own separate
+-- PLAYER_LOGIN handler - folded in so there's one single place `db`
+-- becomes valid instead of two independently-timed ones.
+local function EnsureDefaultKeybind()
     if db.defaultBindSet then return end
     db.defaultBindSet = true
     if not GetBindingKey("QUICKROLL_ADDITEM") then
@@ -823,7 +638,7 @@ bindLoader:SetScript("OnEvent", function()
         SaveBindings(GetCurrentBindingSet())
         print(PREFIX .. "Keybind set: hover an item and press CTRL-INSERT to add it to your Need/Greed/Pass list. Change it anytime under Key Bindings > QuickRoll.")
     end
-end)
+end
 
 StaticPopupDialogs["QUICKROLL_NEW_PROFILE"] = {
     text = "New profile name:",
@@ -1095,8 +910,6 @@ local function BuildOptionsPanel()
     return panel
 end
 
-BuildOptionsPanel()
-
 local function SummarizeLoadedState()
     local parts = {}
     for _, quality in ipairs(QUALITY_ORDER) do
@@ -1111,4 +924,134 @@ local function SummarizeLoadedState()
     return table.concat(parts, ", ")
 end
 
-print(PREFIX .. ("Loaded. Profile \"%s\": %s. Type /qr to open settings."):format(activeProfileName, SummarizeLoadedState()))
+-- Everything that actually touches QuickRollSettingsDB lives here, run
+-- only once WaitForStableSavedVariables (below) confirms the global's
+-- identity has settled - see the comment above the aceDB/db/profile/
+-- activeProfileName declaration near the top of this file for why.
+local function InitializeAddon()
+    if type(QuickRollSettingsDB) ~= "table" then QuickRollSettingsDB = {} end
+
+    -- One-time migration from the old hand-rolled QuickRollSettingsDB shape
+    -- (flat enabled/promptOnUnhandledRoll/autoConfirmBind/defaultBindSet,
+    -- plus a profiles/charProfile/defaultProfile trio) into the shape
+    -- AceDB-3.0 expects, on the SAME SavedVariables global, before handing
+    -- it to AceDB - so upgrading from v1.7 doesn't lose anything. Only
+    -- runs once: the "needs migration" signal is the old flat `enabled`
+    -- field still being present at the top level, which AceDB itself never
+    -- writes there.
+    if QuickRollSettingsDB.enabled ~= nil and not QuickRollSettingsDB.profileKeys then
+        local old = QuickRollSettingsDB
+        old.global = old.global or {}
+        old.global.enabled = old.enabled
+        old.global.promptOnUnhandledRoll = old.promptOnUnhandledRoll
+        old.global.autoConfirmBind = old.autoConfirmBind
+        old.global.defaultBindSet = old.defaultBindSet
+        old.enabled, old.promptOnUnhandledRoll, old.autoConfirmBind, old.defaultBindSet = nil, nil, nil, nil
+
+        -- old.profiles is already the exact shape AceDB expects (name ->
+        -- {raritySettings=.., itemOverrides=..}) - left as-is, AceDB picks
+        -- it up directly as its own `self.profiles`.
+
+        -- Carry over THIS character's current profile assignment
+        -- specifically - the old and new per-character key formats differ
+        -- (old: "Name-Realm", AceDB's own: "Name - Realm"), so a blanket
+        -- dictionary copy can't map every character losslessly, but the
+        -- one that matters right now (the character actually logging in)
+        -- can be computed directly from both formulas and carried across.
+        if old.charProfile then
+            local oldKey = (UnitName("player") or "?") .. "-" .. (NonEmpty(GetRealmName()) or "?")
+            local assigned = old.charProfile[oldKey]
+            if assigned and old.profiles and old.profiles[assigned] then
+                old.profileKeys = old.profileKeys or {}
+                old.profileKeys[GetAceCharKey()] = assigned
+            end
+            old.charProfile = nil
+        end
+        old.defaultProfile = nil
+        print(PREFIX .. "Migrated your existing settings to a more reliable save system - everything should look the same, but let us know if something's off.")
+    end
+
+    -- Leftover keys from the 2027-01-01 investigation's temporary
+    -- diagnostics (/qr test..test6) - harmless, but no longer meaningful
+    -- now that the root cause is fixed; clear them out once.
+    for _, key in ipairs({
+        "diagTestMarker", "diagNestTest", "diagMutateTest", "diagRawsetTest",
+        "diagRaritySettingsCountAtLogout",
+    }) do
+        QuickRollSettingsDB[key] = nil
+    end
+
+    -- Captured before AceDB's :New() touches anything, so "Make Default"
+    -- below can tell a genuinely-new character (never assigned a profile
+    -- before) from one just re-logging in - AceDB itself always defaults
+    -- new characters to the literal profile named "Default" (passing
+    -- `true` as the 3rd argument to :New() below means exactly that), but
+    -- QuickRoll's own "Make Default" button lets the player redirect that
+    -- to a different profile of their choosing, same as the old
+    -- hand-rolled version did.
+    local aceCharKey = GetAceCharKey()
+    local isFirstLoginForThisCharacter = not (QuickRollSettingsDB.profileKeys
+        and QuickRollSettingsDB.profileKeys[aceCharKey])
+
+    aceDB = LibStub("AceDB-3.0"):New("QuickRollSettingsDB", defaults, true)
+    db = aceDB.global
+
+    if isFirstLoginForThisCharacter and db.preferredDefaultProfile
+        and db.preferredDefaultProfile ~= "Default" and aceDB.profiles[db.preferredDefaultProfile] then
+        aceDB:SetProfile(db.preferredDefaultProfile)
+    end
+
+    profile = aceDB.profile
+    activeProfileName = aceDB:GetCurrentProfile()
+
+    aceDB:RegisterCallback("OnProfileChanged", OnProfileChanged)
+    aceDB:RegisterCallback("OnProfileCopied", OnProfileChanged)
+    aceDB:RegisterCallback("OnProfileReset", OnProfileChanged)
+
+    EnsureDefaultKeybind()
+    BuildOptionsPanel()
+
+    print(PREFIX .. ("Loaded. Profile \"%s\": %s. Type /qr to open settings."):format(activeProfileName, SummarizeLoadedState()))
+end
+
+-- This client's SavedVariables restore does not reliably complete before
+-- this file's own code executes (confirmed directly 2027-01-01 - see
+-- CLAUDE.md). Rather than guessing a single "late enough" event, poll
+-- until QuickRollSettingsDB's table IDENTITY has held steady across
+-- several checks in a row, then treat it as final and safe to hand to
+-- AceDB. Capped at 5 seconds total so a pathological case (identity never
+-- settling) still initializes eventually instead of hanging forever.
+local STABLE_CHECKS_REQUIRED = 10
+local MAX_WAIT_SECONDS = 5
+local checkInterval = 0.1
+
+local function WaitForStableSavedVariables(onReady, lastSeen, stableCount, elapsed)
+    lastSeen = lastSeen or QuickRollSettingsDB
+    stableCount = stableCount or 0
+    elapsed = elapsed or 0
+
+    if QuickRollSettingsDB == lastSeen then
+        stableCount = stableCount + 1
+    else
+        stableCount = 0
+        lastSeen = QuickRollSettingsDB
+    end
+
+    if stableCount >= STABLE_CHECKS_REQUIRED then
+        onReady()
+        return
+    end
+
+    elapsed = elapsed + checkInterval
+    if elapsed >= MAX_WAIT_SECONDS then
+        print(PREFIX .. "diag: SavedVariables never settled within " .. MAX_WAIT_SECONDS .. "s - initializing anyway.")
+        onReady()
+        return
+    end
+
+    C_Timer.After(checkInterval, function()
+        WaitForStableSavedVariables(onReady, lastSeen, stableCount, elapsed)
+    end)
+end
+
+WaitForStableSavedVariables(InitializeAddon)

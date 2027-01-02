@@ -1459,6 +1459,84 @@ immediately to chat.
   `false` mid-session (which would mean the global gets reassigned WHILE
   already playing, not just during an early load-time race).
 
+## UPDATE 2027-01-01 (later still): v1.20 confirmed it - `aceDB.sv ==
+## QuickRollSettingsDB? false`. Root cause found. v1.21 is the real fix,
+## not another diagnostic - and removes the entire `/qr test*` family now
+## that the question they existed to answer is finally answered.
+
+Chat, right after a normal login, frame-by-frame confirmed:
+
+```
+QuickRoll: diag: aceDB.sv == QuickRollSettingsDB? false
+```
+
+Confirmed. `AceDB-3.0:New("QuickRollSettingsDB", ...)`, called
+unconditionally at ordinary file-load time (the standard, normally-correct
+pattern every addon uses), captured a reference to whatever
+`QuickRollSettingsDB` happened to be at that exact moment - on this
+client, a pre-restore table - which then got silently replaced by the
+real, disk-loaded table moments later (this client's SavedVariables
+restore not reliably completing before an addon's own file executes was
+already documented once before, in the 2026-12-23 entry above, from
+before the AceDB switch - it turned out to still be true afterward, just
+hitting in a different, much harder-to-see way: nothing crashed, no
+error, the UI and every in-memory read looked completely correct all
+session, because `profile`/`db`/`aceDB.sv` all consistently referenced
+the SAME orphaned table - it just wasn't the one anything ever saves).
+This explains every single result across the entire `/qr test`-`test6`
+sequence in one stroke: every write that used the literal global name
+directly (`QuickRollSettingsDB.xxx = ...`) always re-read whatever the
+global CURRENTLY was and therefore always landed correctly; every write
+that went through `profile`/`aceDB.sv` (however it was triggered - a
+button click, a direct slash-command write, mutating an existing table,
+even AceDB's own `PLAYER_LOGOUT` cleanup) mutated the orphaned copy and
+was lost.
+
+**v1.21: the actual fix, not another diagnostic.** Restructured the file
+so `aceDB`/`db`/`profile`/`activeProfileName` are declared (as `nil`)
+near the top - before every closure that reads them, so they work as
+shared upvalues throughout the file exactly as before - but are only
+given their real values inside a new `InitializeAddon()` function, called
+through a new `WaitForStableSavedVariables()` helper that polls
+`QuickRollSettingsDB`'s table identity every 0.1s and only proceeds once
+it's held steady across 10 consecutive checks (1 second), capped at 5
+seconds total elapsed as a safety net so a pathological case still
+initializes eventually instead of hanging forever. `InitializeAddon()`
+now contains everything that used to run unconditionally at file-load
+time: the one-time old-format migration, the `isFirstLoginForThisCharacter`/
+`aceCharKey` computation, the actual `AceDB:New()` call, the
+`preferredDefaultProfile` redirect, profile/callback setup, the
+(moved-in, no-longer-separately-PLAYER_LOGIN-triggered) default-keybind
+assignment (`EnsureDefaultKeybind()`, folded in from the old standalone
+`bindLoader` frame), and the final `BuildOptionsPanel()` call and
+"Loaded" print - all of it now happens only once the global's identity is
+confirmed stable, closing the gap at its source instead of patching
+around it afterward.
+
+Added defensive `if not db then return end` / `if not db or not profile
+then return end` guards in `TryAttachAlwaysRow`, the loot-roll event
+handler, and the `StaticPopup_Show` hook, plus a `"Still loading - try
+again in a moment"` guard in the slash command handler - protects against
+the (very unlikely, since the whole stabilization wait is usually well
+under a second) edge case of a loot roll, bind popup, or `/qr` happening
+before `InitializeAddon()` has run for the first time this session.
+
+**Every `/qr test`/`test2`-`test6` diagnostic branch, the v1.14/v1.15
+`PLAYER_LOGOUT` diag frame, and their leftover `QuickRollSettingsDB`
+sibling keys (`diagTestMarker`, `diagNestTest`, `diagMutateTest`,
+`diagRawsetTest`, `diagRaritySettingsCountAtLogout`) are removed
+entirely** - per this project's own stated intent for every one of
+them, now that the question each was built to answer is conclusively
+answered. `InitializeAddon()` also clears out any of these keys still
+sitting in an existing save file, once, as a small cleanup.
+
+**Not yet confirmed working** - same rule as always: needs a real test
+where a rarity rule is changed, a `/reload` happens, and the change is
+still there afterward, before calling this resolved. Given how
+thoroughly the mechanism was isolated this time (a direct, repeated,
+multi-angle confirmation of the exact root cause, not a guess), this is
+expected to actually fix it - but confirm before closing this out.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 
