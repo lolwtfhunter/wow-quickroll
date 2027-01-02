@@ -920,6 +920,118 @@ but changes STILL don't survive, that would reopen Bug #2 as a genuinely
 separate, still-unexplained issue - don't assume this one fix closes both
 without that follow-up test.
 
+## UPDATE 2027-01-01 (later same day): v1.13 confirmed `/qr` opens cleanly,
+## but the rarity-rule persistence loss is STILL real - and `/dump` turns
+## out to be non-functional on this client, which had been silently
+## invalidating the whole diagnostic direction
+
+User retested after v1.13 (the `Settings.OpenToCategory` fix) with three
+screen recordings, extracted frame-by-frame the same way as the first one
+(no ffmpeg installed system-wide - pulled the `ffmpeg-static` npm package
+into the scratchpad each time, ffprobe'd duration/resolution, extracted
+frames at 3-5fps, read individual frames directly):
+
+1. **`/qr` opens with no error now** (confirmed visually - the options
+   panel displays correctly via Game Menu -> AddOns -> QuickRoll, which is
+   where `Settings.OpenToCategory(optionsCategory.ID)` actually routes on
+   this client). The v1.13 fix holds.
+2. User clicked the rarity cycle button for Green (Uncommon) and ran
+   `/dump QuickRollSettingsDB.profiles.Default.raritySettings`, twice
+   (once pre-reload, once post-reload) - both times chat showed:
+   ```
+   Dump: value=QuickRollSettingsDB.profiles.Default.raritySettings
+   empty result
+   ```
+   **This is not Blizzard's real `/dump` output** - it's echoing the
+   literal typed text back, not evaluating it as an expression (real
+   `/dump` would show `value=<actual table contents>`). Whatever has
+   `/dump` on this client (confirmed NOT an override in any installed
+   addon's `.lua` - grepped every addon folder for `SLASH_DUMP`/`"empty
+   result"`, found nothing that defines this exact behavior, so this is
+   either a client-side dump implementation quirk or something not found
+   by a plain text grep) simply does not evaluate nested-table dot-path
+   expressions. **Every `/dump`-based result from the 2026-12-31 deep-
+   research entry and this entry's own earlier exchange was meaningless -
+   it would have printed this same "echoed text + empty result" output
+   regardless of what QuickRollSettingsDB actually contained.** Don't use
+   `/dump` for anything on this client going forward without separately
+   re-confirming it actually evaluates first (e.g. `/dump 1+1` and check
+   for `value=2`, not `value=1+1`).
+3. A follow-up, more careful test (screen-recorded, reviewed frame by
+   frame): open `/qr`, click Green's cycle button, **directly read the
+   button's own label** (confirmed via screenshot: it correctly changed
+   from "Off" to "Greed" - the click handler DOES fire and DOES write
+   `profile.raritySettings[2] = "greed"` into the real live table,
+   settling the "is the UI click even registering" question for good -
+   it is), then `/reload`. **After the reload, the live SavedVariables
+   file still showed `profiles.Default = {}`, completely empty** -
+   confirmed by reading the file directly (not `/dump`), both immediately
+   before this message was sent and via the harness's own file-change
+   notification after the user ran `/reload`.
+
+**Net result: the UI-click theory is now fully ruled out (the click
+demonstrably works), and the "it's just /dump lying to us" theory is also
+ruled out (confirmed via direct file reads, independent of /dump
+entirely) - this is a real, reproducible loss between "correctly set in
+memory, confirmed on-screen" and "written to disk," with the cleanest
+repro yet.**
+
+**Working theory, traced against the actual installed AceDB-3.0.lua
+source**: AceDB-3.0's own `logoutHandler` (registered on `PLAYER_LOGOUT`
+at library-load time, for every database in `AceDB.db_registry`,
+unconditionally, not something this addon's code controls) calls
+`db:RegisterDefaults(nil)` on every logout/reload - which runs
+`removeDefaults(self.profile, self.defaults.profile)` to strip any
+profile value that merely equals its own default, keeping the saved file
+lean (standard, intentional Ace3 behavior - this is also why `global`
+only ever shows `defaultBindSet` and never `enabled`/
+`promptOnUnhandledRoll`/`autoConfirmBind`, since those three always equal
+their own defaults - NOT a bug, confirmed separately). Read
+`removeDefaults`'s actual source closely: for a table-valued default
+(`raritySettings = {}`), it recurses with the EMPTY default sub-table
+(a no-op, nothing to strip inside), then deletes the whole sub-table only
+`if next(db[k]) == nil` - i.e., only if it's ACTUALLY EMPTY. A real entry
+like `raritySettings[2] = "greed"` means `next()` is non-nil, so by this
+reading **it should NOT be deleted** - meaning this exact mechanism, read
+in isolation, shouldn't explain the loss. This is flagged explicitly as
+not yet reconciled with the observed empty result - either this reading
+of `removeDefaults` is subtly wrong in a way not yet spotted, or
+something else entirely (possibly specific to this client's AceDB fork,
+like the `RegionalUniqueNamesEnabled` branch already found elsewhere in
+this same file) intervenes between this cleanup and the native save.
+
+**v1.14: added ONE temporary, single-purpose diagnostic** (explicitly NOT
+a repeat of the v1.9/v1.10 permanent-instrumentation mistake - this is a
+single `print()` at a single well-understood moment, already planned for
+removal once it answers this one question) - a new frame registers its
+own `PLAYER_LOGOUT` handler *after* `QuickRoll.lua` loads (i.e. after
+AceDB-3.0.lua's own frame already registered its handler at library-load
+time, so ours fires AFTER AceDB's own `RegisterDefaults(nil)` cleanup
+runs), printing every `raritySettings` entry and a count, straight to
+chat (not SavedVariables - avoids the v1.9/v1.10 "new global write itself
+crashes" failure mode entirely). Chat history survives a `/reload`
+(already confirmed true earlier in this investigation), so the printed
+line(s) will still be readable right after reloading.
+
+**Next step, not yet done**: repeat the exact same test (click Green to
+Greed, confirm the button label changes, `/reload`), then read the chat
+log for the `diag:` lines this fires. If it shows the entry is STILL
+present at that point (`1 raritySettings entries`), the loss happens
+AFTER AceDB's own cleanup - i.e. in the native save/serialize step
+itself, something genuinely client-specific and probably not fixable from
+this addon's code at all (would need a different named global or a
+completely different save strategy, picking up the "AH QuickPost doesn't
+have this problem" comparison again, more carefully this time - check
+whether AH QuickPost's persisted settings are ALL simple/flat values or
+whether it also has array/table-shaped per-profile data that could be
+hitting the same thing unnoticed). If it shows zero entries already at
+logout time, that means `removeDefaults` (or something adjacent to it) IS
+wiping real data incorrectly, despite this file's own reading of its
+source saying it shouldn't - re-read `removeDefaults` and `copyDefaults`
+even more carefully in that case, since something in that reasoning above
+would then be confirmed wrong. Remove the v1.14 diagnostic block entirely
+once this is answered, regardless of which way it points.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

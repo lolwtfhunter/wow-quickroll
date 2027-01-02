@@ -146,6 +146,36 @@ aceDB:RegisterCallback("OnProfileChanged", OnProfileChanged)
 aceDB:RegisterCallback("OnProfileCopied", OnProfileChanged)
 aceDB:RegisterCallback("OnProfileReset", OnProfileChanged)
 
+-- TEMPORARY diagnostic (v1.14) - NOT a permanent instrumentation layer,
+-- just one print at the one moment that matters, removed again once this
+-- specific question is answered either way. /dump is confirmed non-
+-- functional on this client (it echoes the typed text back instead of
+-- evaluating it - not a signal about real game state), so this is a
+-- direct chat print instead. AceDB-3.0's own logoutHandler (registered at
+-- library load, before this file runs) calls db:RegisterDefaults(nil) on
+-- every PLAYER_LOGOUT/reload, which strips any profile value that equals
+-- its own default - but per the library's own removeDefaults() source, a
+-- REAL non-default value (e.g. raritySettings[2]="greed") should survive
+-- that strip. This frame registers its PLAYER_LOGOUT handler after
+-- AceDB's own, so it fires after that cleanup runs, telling us directly
+-- whether the data is already gone by then (cleanup bug) or still present
+-- (meaning the loss happens later, in the native save step itself).
+do
+    local diagFrame = CreateFrame("Frame")
+    diagFrame:RegisterEvent("PLAYER_LOGOUT")
+    diagFrame:SetScript("OnEvent", function()
+        local count = 0
+        if profile and profile.raritySettings then
+            for quality, choice in pairs(profile.raritySettings) do
+                count = count + 1
+                print(PREFIX .. ("diag: raritySettings[%s]=%s"):format(tostring(quality), tostring(choice)))
+            end
+        end
+        print(PREFIX .. ("diag: %d raritySettings entr%s in '%s' at logout"):format(
+            count, count == 1 and "y" or "ies", activeProfileName))
+    end)
+end
+
 local function GetProfileNames()
     local names = aceDB:GetProfiles()
     table.sort(names)
