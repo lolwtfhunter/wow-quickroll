@@ -1145,6 +1145,86 @@ set).
 Remove the `/qr test` command (and the now-answered v1.15 diagnostic
 block) once this is confirmed either way.
 
+## UPDATE 2027-01-01 (later still): v1.16's result came back - and it's a
+## genuinely new, narrow, very promising finding. v1.17 tests a specific
+## nesting-depth theory directly.
+
+Read the live SavedVariables file directly after the user's test:
+
+```
+QuickRollSettingsDB = {
+  profileKeys = { ["Talon Stormshot"] = "Default" },
+  diagRaritySettingsCountAtLogout = 1,
+  diagTestMarker = "21:01:43",
+  global = { defaultBindSet = true },
+  profiles = { Default = {} },
+}
+```
+
+Two big things in one read:
+
+1. **`diagTestMarker` survived** - an ordinary mid-session slash-command
+   write, no AceDB, no event handler, just a plain field set. This
+   settles it: mid-session writes DO survive on this client in general.
+   The "frozen at early-session snapshot" theory from the previous entry
+   is wrong.
+2. **`diagRaritySettingsCountAtLogout` also survived, and reads `1`** -
+   this value was computed by counting `profile.raritySettings` entries
+   from *inside* the `PLAYER_LOGOUT` handler, after AceDB's own cleanup
+   had already run. A non-zero count proves AceDB's `removeDefaults`
+   genuinely does NOT strip a real (non-default) rarity entry, exactly
+   as this file's source-level reading always predicted, AND proves a
+   write made inside the logout handler itself can survive too (so
+   v1.14/v1.15 not showing up before wasn't "logout-handler writes never
+   survive" as a general rule either - still unclear why those two
+   specific earlier attempts didn't show, but not worth chasing further
+   now that a cleaner signal exists).
+
+And yet **`profiles.Default` is still a completely empty table** - the
+actual `raritySettings[2] = "greed"` entry that produced that count of 1
+never made it into the saved profile, even though a sibling top-level key
+computed from the exact same in-memory table, at the exact same moment,
+did survive.
+
+**New theory, much narrower than anything tried before: a nesting-depth
+problem in this client's native save/serialize step.** Every key that has
+ever been confirmed to survive is at most 2 levels deep from
+`QuickRollSettingsDB` (`global.defaultBindSet`, `profileKeys["Talon
+Stormshot"]`, the new `diagTestMarker`/`diagRaritySettingsCountAtLogout`
+at depth 1). `profiles.Default` itself (depth 2, an empty table) DOES get
+created and saved correctly as `{}` - but nothing living INSIDE it
+(`raritySettings`, depth 3, with quality->choice entries a 4th level
+down) has ever once survived, across every test in this entire
+investigation. That pattern - the container key appears, always empty -
+is consistent with a depth cutoff in the native serializer, not with
+AceDB, the UI, or the logout-timing theories tried so far.
+
+**v1.17: added `/qr test2`**, a second, fully isolated, AceDB-independent
+diagnostic - writes `QuickRollSettingsDB.diagNestTest = { level2 = {
+level3 = "hello-<time>" } }` directly, a plain sibling key with the exact
+same nesting depth as `profiles.Default.raritySettings` but with zero
+AceDB/profile machinery involved at all. Run `/qr test2` mid-session (any
+time), `/reload`, then check the live file for `diagNestTest`:
+- **If `diagNestTest` is completely missing**: depth alone isn't the
+  story either - something more specific to AceDB's own profile section
+  is still in play, and this theory needs rethinking.
+- **If `diagNestTest` shows up as `{}` (present but empty, `level2`
+  stripped)**: strong confirmation of a real depth-limit bug in this
+  client's native SavedVariables writer - a genuine, client-level
+  limitation, not fixable by restructuring this addon's own code in the
+  usual way. The real fix would be to flatten this addon's own persisted
+  shape instead (e.g. store `raritySettings` as a single encoded string
+  value directly on `profiles.Default` rather than a nested sub-table, or
+  move it up to a flatter structure entirely) - avoiding depth-3+ nesting
+  rather than trying to make the client save it correctly.
+- **If `diagNestTest.level2.level3` survives intact**: the depth theory is
+  wrong too, and whatever's special about `raritySettings` specifically
+  needs a different angle (e.g. something about AceDB's own profile
+  section handling, separate from plain nesting depth).
+
+Remove `/qr test`/`/qr test2` and the v1.15/v1.16 diagnostic state once
+this is resolved.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

@@ -543,6 +543,22 @@ SlashCmdList["QUICKROLL"] = function(msg)
     elseif msg == "off" then
         db.enabled = false
         print(PREFIX .. "Disabled.")
+    elseif msg == "test2" then
+        -- TEMPORARY diagnostic (v1.17) - isolates whether this client's
+        -- native save has a nesting-depth problem specifically. `/qr test`
+        -- (a depth-1 plain key) already confirmed mid-session writes
+        -- survive fine; profiles.Default.raritySettings (depth 3 from
+        -- QuickRollSettingsDB: profiles -> Default -> raritySettings,
+        -- with quality->choice entries a 4th level down) never has. This
+        -- writes an isolated, AceDB-independent table of the same shape/
+        -- depth directly as a sibling key, so a reload can show exactly
+        -- which depth level survives and which doesn't.
+        QuickRollSettingsDB.diagNestTest = {
+            level2 = {
+                level3 = "hello-" .. date("%H:%M:%S"),
+            },
+        }
+        print(PREFIX .. "diag: wrote diagNestTest (3 levels deep)")
     elseif msg == "test" then
         -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
         -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved
