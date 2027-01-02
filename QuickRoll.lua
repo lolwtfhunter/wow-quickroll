@@ -12,7 +12,6 @@ local QUALITY_ORDER = { 2, 3, 4 }
 
 local ROLL_TYPE = { need = 1, greed = 2, pass = 0 }
 local ROLL_LABEL = { need = "Need", greed = "Greed", pass = "Pass" }
-local CYCLE_ORDER = { "off", "need", "greed", "pass" }
 
 -------------------------------------------------------------------------------
 --  Profiles: one named settings bundle per profile, assignable per character,
@@ -503,6 +502,7 @@ local function CreateItemRow(parent, itemID, choice, onRemove)
     nameText:SetPoint("LEFT", icon, "RIGHT", 6, 0)
     nameText:SetPoint("RIGHT", actionButton, "LEFT", -6, 0)
     nameText:SetJustifyH("LEFT")
+    nameText:SetWordWrap(false)
     nameText:SetText("Item " .. itemID)
 
     local itemName, _, itemQuality, _, _, _, _, _, _, itemIcon = GetItemInfo(itemID)
@@ -806,11 +806,11 @@ local function BuildOptionsPanel()
     profileShareHelp:SetText("Changes below apply immediately to every character currently assigned to this profile, not just this one - click New and switch to it if you want this character's own separate settings.")
 
     local divider2 = QuickRollUIKit.Divider(panel)
-    divider2:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", -16, -10)
+    divider2:SetPoint("TOPLEFT", profileShareHelp, "BOTTOMLEFT", 32, -10)
     divider2:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
 
     local rarityHeader = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    rarityHeader:SetPoint("TOPLEFT", divider2, "BOTTOMLEFT", 16, -10)
+    rarityHeader:SetPoint("TOPLEFT", divider2, "BOTTOMLEFT", -16, -10)
     rarityHeader:SetText("By rarity:")
 
     local RARITY_SEGMENTS = {
@@ -820,13 +820,16 @@ local function BuildOptionsPanel()
         { value = "pass", label = "Pass" },
     }
 
+    local ROW_PITCH = 26
     local anchor = rarityHeader
     local rarityButtons = {}
-    for _, quality in ipairs(QUALITY_ORDER) do
+    for i, quality in ipairs(QUALITY_ORDER) do
+        local rowY = -14 - (i - 1) * ROW_PITCH
+
         local qColor = ITEM_QUALITY_COLORS[quality]
         local swatch = QuickRollUIKit.Flat(panel, { qColor.r, qColor.g, qColor.b })
         swatch:SetSize(9, 9)
-        swatch:SetPoint("LEFT", anchor, "BOTTOMLEFT", 4, -14)
+        swatch:SetPoint("LEFT", rarityHeader, "BOTTOMLEFT", 4, rowY)
 
         local label = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
         label:SetPoint("LEFT", swatch, "RIGHT", 6, 0)
@@ -866,7 +869,7 @@ local function BuildOptionsPanel()
     addBox:SetPoint("TOPLEFT", addLabel, "BOTTOMLEFT", 0, -LABEL_GAP)
 
     local listFrame = CreateFrame("Frame", nil, panel)
-    listFrame:SetSize(280, 180)
+    listFrame:SetSize(300, 180)
     listFrame:SetPoint("TOPLEFT", addBox, "BOTTOMLEFT", -6, -16)
 
     local listBg = QuickRollUIKit.Flat(listFrame, QuickRollUIKit.Colors.background)
@@ -892,7 +895,7 @@ local function BuildOptionsPanel()
     listScroll:SetPoint("BOTTOMRIGHT", -26, 6)
 
     local listContent = CreateFrame("Frame", nil, listScroll)
-    listContent:SetSize(240, 1)
+    listContent:SetSize(268, 1)
     listScroll:SetScrollChild(listContent)
 
     addBox:SetScript("OnEnterPressed", function(self)

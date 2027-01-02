@@ -103,7 +103,10 @@ function QuickRollUIKit.Toggle(parent)
         end
     end
 
-    toggle:HookScript("OnClick", Refresh)
+    -- PostClick, not HookScript: a caller's later SetScript("OnClick", ...)
+    -- clears any HookScript on the same handler, but PostClick is a
+    -- separate handler slot that survives it.
+    toggle:SetScript("PostClick", Refresh)
 
     local origSetChecked = toggle.SetChecked
     function toggle:SetChecked(checked)
@@ -150,7 +153,7 @@ function QuickRollUIKit.Segmented(parent, segments, totalWidth)
                 btn.bg:SetColorTexture(QuickRollUIKit.Colors.accent[1], QuickRollUIKit.Colors.accent[2], QuickRollUIKit.Colors.accent[3], 1)
                 btn.text:SetTextColor(QuickRollUIKit.Colors.background[1], QuickRollUIKit.Colors.background[2], QuickRollUIKit.Colors.background[3])
             else
-                btn.bg:SetColorTexture(0, 0, 0, 0)
+                btn.bg:SetColorTexture(QuickRollUIKit.Colors.background[1], QuickRollUIKit.Colors.background[2], QuickRollUIKit.Colors.background[3], 1)
                 btn.text:SetTextColor(QuickRollUIKit.Colors.muted[1], QuickRollUIKit.Colors.muted[2], QuickRollUIKit.Colors.muted[3])
             end
         end
@@ -159,14 +162,16 @@ function QuickRollUIKit.Segmented(parent, segments, totalWidth)
     for i, seg in ipairs(segments) do
         local btn = CreateFrame("Button", nil, widget)
 
+        -- Regions on the SAME frame draw in fixed layer order
+        -- (BACKGROUND < BORDER < ARTWORK < OVERLAY), not creation order -
+        -- unlike a separate child frame, which would draw above all of
+        -- btn's own regions regardless of layer and hide the text.
         local border = QuickRollUIKit.Flat(btn, QuickRollUIKit.Colors.divider)
         border:SetAllPoints(btn)
 
-        local bg = CreateFrame("Frame", nil, btn)
-        bg:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-        bg:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
-        local bgTex = bg:CreateTexture(nil, "ARTWORK")
-        bgTex:SetAllPoints(bg)
+        local bgTex = btn:CreateTexture(nil, "BORDER")
+        bgTex:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
+        bgTex:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
         bgTex:SetColorTexture(0, 0, 0, 0)
         btn.bg = bgTex
 
