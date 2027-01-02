@@ -853,6 +853,73 @@ command, which needs zero addon code changes:
    point splits this investigation in two very different directions, and
    neither requires guessing.
 
+## UPDATE 2027-01-01: found it - `/qr` was crashing before the options panel
+## could ever open. This almost certainly explains Bug #2 in full - nothing
+## was ever being clicked, so nothing was ever being written.
+
+User sent a screen recording of running `/qr` and hitting a Lua error
+immediately. Extracted frames from the video directly (no ffmpeg installed
+system-wide - pulled a portable binary via the `ffmpeg-static` npm package
+into the scratchpad instead) to read the exact error text, since it wasn't
+captured anywhere in `!Swatter.lua` (confirmed by grepping the live log -
+no QuickRoll entry newer than the pre-v1.11 instrumentation crashes):
+
+```
+Message: ...AddOns/Blizz_Settings_Shared/Blizzard_Settings.lua line 145:
+bad argument #1 to 'OpenSettingsPanel' (outside of expected range -
+2147483648 to 2147483647 - Usage:
+C_SettingsUtil.OpenSettingsPanel([openToCategoryID, scrollToElementName]))
+
+Debug:
+[C]: in function 'OpenSettingsPanel'
+[Blizzard_Settings_Shared/Blizzard_Settings.lua]:145: in function 'OpenToCategory'
+[QuickRoll/QuickRoll.lua]:498: in function '?'
+```
+
+**Root cause, immediately recognizable - this is the EXACT same bug
+already diagnosed and fixed in the sibling AH QuickPost project (see its
+own CLAUDE.md, v2.59 entry)**: `Settings.OpenToCategory` needs the real,
+engine-assigned numeric category ID that `Settings.RegisterCanvasLayoutCategory`
+returns (`category.ID`) - not a string. QuickRoll's slash command was
+calling `Settings.OpenToCategory("QuickRoll")` with the literal panel-name
+string, and `BuildOptionsPanel()` discarded the `category` object it got
+back from registration instead of keeping it - so there was nothing
+correct to pass even if the slash handler had wanted to. Every single
+`/qr` (and `/quickroll`) call hit this and threw, on this client, with no
+addon-code path that could have avoided it.
+
+**Fix (v1.13)**: added two module-level locals, `optionsCategory` and
+`optionsPanelFrame`, declared right before the slash command (so the
+slash handler's closure and `BuildOptionsPanel()` share the same
+upvalues). `BuildOptionsPanel()` now sets `optionsCategory = category`
+(new Settings API path) or `optionsPanelFrame = panel` (legacy
+`InterfaceOptions_AddCategory` fallback path) instead of discarding them.
+The slash handler now calls `Settings.OpenToCategory(optionsCategory.ID)`
+and, on the legacy path, `InterfaceOptionsFrame_OpenToCategory(optionsPanelFrame)`
+- the actual panel frame, not a string - matching AHQuickPost's already-
+proven fix exactly.
+
+**Why this probably resolves Bug #2 without any further persistence
+investigation being needed**: every past test of "change a rarity rule/
+create a profile/toggle auto-confirm, then check if it survived" depended
+on the options panel actually being open and clickable. If `/qr` has been
+throwing this error every time since the panel was switched to the modern
+Settings API (v1.8, 2026-12-30), then **no click ever reached the UI
+controls at all** - the "empty `profiles.Default`" finding from the
+2026-12-31 deep-research entry isn't evidence of a save-pipeline bug, it's
+exactly what you'd expect if the user was never able to actually press a
+button in the first place. This reframes the whole v1.9-v1.12 persistence
+saga: AceDB-3.0 itself, the charKey fix, and the full save/load pipeline
+may all have been correct the entire time - there was simply no way to
+generate data to persist.
+
+**Not yet confirmed working** - same rule as always: needs a real test
+where `/qr` opens cleanly, a rarity rule is changed, and a relog/relaunch
+confirms it survived, before calling this resolved. If the panel now opens
+but changes STILL don't survive, that would reopen Bug #2 as a genuinely
+separate, still-unexplained issue - don't assume this one fix closes both
+without that follow-up test.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

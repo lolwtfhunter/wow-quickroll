@@ -483,6 +483,15 @@ end)
 --  Slash command
 -------------------------------------------------------------------------------
 
+-- Set by BuildOptionsPanel() once the options panel registers itself -
+-- Settings.OpenToCategory needs the real engine-assigned numeric ID
+-- (optionsCategory.ID), NOT the panel's name string. Passing a string here
+-- throws "bad argument #1 to 'OpenSettingsPanel' (outside of expected
+-- range - -2147483648 to 2147483647)" on this client - the identical bug
+-- AHQuickPost hit and fixed the same way (see its CLAUDE.md, v2.59).
+local optionsCategory
+local optionsPanelFrame
+
 SLASH_QUICKROLL1 = "/qr"
 SLASH_QUICKROLL2 = "/quickroll"
 SlashCmdList["QUICKROLL"] = function(msg)
@@ -494,11 +503,11 @@ SlashCmdList["QUICKROLL"] = function(msg)
         db.enabled = false
         print(PREFIX .. "Disabled.")
     else
-        if Settings and Settings.OpenToCategory then
-            Settings.OpenToCategory("QuickRoll")
-        else
-            InterfaceOptionsFrame_OpenToCategory("QuickRoll")
-            InterfaceOptionsFrame_OpenToCategory("QuickRoll")
+        if Settings and Settings.OpenToCategory and optionsCategory then
+            Settings.OpenToCategory(optionsCategory.ID)
+        elseif InterfaceOptionsFrame_OpenToCategory and optionsPanelFrame then
+            InterfaceOptionsFrame_OpenToCategory(optionsPanelFrame)
+            InterfaceOptionsFrame_OpenToCategory(optionsPanelFrame)
         end
     end
 end
@@ -936,8 +945,10 @@ local function BuildOptionsPanel()
     if Settings and Settings.RegisterCanvasLayoutCategory then
         local category = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
         Settings.RegisterAddOnCategory(category)
-    else
+        optionsCategory = category
+    elseif InterfaceOptions_AddCategory then
         InterfaceOptions_AddCategory(panel)
+        optionsPanelFrame = panel
     end
 
     return panel
