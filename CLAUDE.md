@@ -49,6 +49,62 @@ sibling AH QuickPost project)
   nonstandard API behavior (`GetRealmName()` returning `""` instead of
   `nil`, etc.) - `CharKey()` here already guards against that specific one.
 
+## Cross-machine SETTINGS sync (2027-01-01) - separate from, and outside
+## of, this repo entirely
+
+The "Local dev/test setup" section above is about the *dev code* staying
+in sync across machines (plain git). The player's actual in-game
+settings (profiles, rarity rules, item overrides) are a different thing
+and were NOT synced across machines at all until now - each machine had
+its own independent `WTF\...\SavedVariables\QuickRoll.lua`.
+
+**This is now handled by a pre-existing, separately-maintained system
+the user already runs for other addons: `WowSync`, at `G:\My Drive\
+WowSync` (Google Drive Desktop, own `CLAUDE.md` there with the full
+design/runbook/incident history - read that file, don't duplicate it
+here).** It auto-discovers every file under every installed addon's
+`SavedVariables` folder (account-wide and per-character, across every
+installed WoW variant) and replaces the live file with a symlink into a
+Drive-synced copy - no per-addon configuration needed on its end, and
+nothing QuickRoll-specific had to be added to it for this to start
+covering `QuickRollSettingsDB`'s file.
+
+**Deliberate, load-bearing rule: NONE of this lives in, or is referenced
+by, QuickRoll's own code, `.toc`, or `deploy.ps1` - and it never should.**
+Two independent reasons, both hard requirements, not just tidiness:
+1. **This addon must stay CurseForge-publishable.** A CurseForge install
+   on literally anyone else's machine has no `G:\My Drive\WowSync` and no
+   reason to - baking a Drive-specific path, a symlink-creation step, or
+   any detection logic for it into this addon would either silently
+   no-op for every other user or, worse, error/misbehave on a machine
+   that happens to have an unrelated `G:\` drive or Drive install of its
+   own. The addon must only ever do the one plain, universal thing every
+   normal addon does: `## SavedVariables: QuickRollSettingsDB` in the
+   `.toc`, nothing else - nothing in this file should ever assume
+   anything about where the live SavedVariables file "really" lives.
+2. **This exact category of fix was already tried, from the inside, and
+   made things WORSE** - see the 2026-12-23 through 2026-12-25 entries
+   right below this one: `QuickRollCapture.lua`/`QuickRollSettingsDB_Restore.lua`/
+   `QuickRollMerge.lua` were an addon-internal symlink-adjacent workaround
+   for a believed client restore bug, shipped as real `.toc`-listed files,
+   and they were the actual cause of a real multi-day data-loss
+   investigation - not a fix for one. The correct layering, confirmed the
+   hard way: this addon only ever touches `QuickRollSettingsDB` as an
+   ordinary Lua global: whatever sits at the OS/filesystem level underneath
+   that - a plain local file, or (transparently, invisibly) a symlink into
+   a Drive-synced folder - is entirely WowSync's concern, in its own
+   separate folder, never this repo's.
+
+**Status as of 2027-01-01**: not yet actually linked on the `HUNTER-ROG-PC`
+machine - WoW was running during setup, and `Setup-WowSync.ps1` always
+skips a variant that's currently open rather than touching its live
+files. Pending: close WoW, run `Setup-WowSync.ps1` from `G:\My Drive\
+WowSync\`, then verify `QuickRollSettingsDB`'s live file
+(`WTF\Account\LOLWTFHUNTER\SavedVariables\QuickRoll.lua`) shows up as a
+real `SymbolicLink` targeting into that Drive folder (same check already
+used there for `Baganator.lua`). No QuickRoll-side work is needed for
+this - it's purely a WowSync-side run.
+
 ## RESOLVED (2026-12-23): SavedVariables never restored on cold login - a
 ## confirmed WoW Forever client bug, not a QuickRoll bug, not Google Drive
 
