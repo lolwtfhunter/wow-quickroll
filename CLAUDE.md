@@ -1072,6 +1072,79 @@ outcomes, each pointing somewhere different:
 Remove the v1.15 diagnostic block entirely once this is answered,
 regardless of which way it points.
 
+## UPDATE 2027-01-01 (later still): v1.15's retest came back too - the
+## stored value didn't survive either. v1.16 isolates the real variable:
+## is it specifically "written inside a PLAYER_LOGOUT handler", or is ANY
+## mid-session write invisible to this client's save?
+
+Repeated the click-Greed/`/reload` test with v1.15 installed. Checked the
+chat carefully via frame-by-frame video review - confirmed the exact
+boundary between the old and new session (`"Spare Parts waves at Cynister
+Stonebreaker."` immediately followed by `"Informant v6.1.DEV loaded"`,
+then several lines later `"QuickRoll: Loaded. Profile \"Default\": 0 item
+override(s)."`), with **no `diag:` line anywhere in between**. Confirmed
+via direct code reading that the diag-print block runs well before the
+`"Loaded..."` print in file-execution order, so if it had fired, it would
+have appeared before that line, not after - it simply didn't fire, or the
+value it would have printed was nil.
+
+This means `QuickRollSettingsDB.diagRaritySettingsCountAtLogout`, a write
+made from inside a `PLAYER_LOGOUT`-triggered handler, did not survive to
+the next session - same outcome as v1.14's chat print (also written
+inside that same handler). Two different mechanisms (a `print()` and a
+table field write), both triggered from code running inside an
+addon-registered `PLAYER_LOGOUT` handler, have now both failed to take
+effect or persist. That's suspicious in its own right - worth keeping in
+mind - but it doesn't yet prove anything about the ORIGINAL bug, because
+the real rarity-button click happens interactively, mid-session, NOT
+inside a `PLAYER_LOGOUT` handler. What's still not isolated is whether
+the real failure mode is "writes made specifically inside a
+`PLAYER_LOGOUT` handler don't stick" (which wouldn't by itself explain
+the rarity-click loss) or something broader: "this client's save
+mechanism only ever reflects whatever the SavedVariables table already
+looked like very early in the session (e.g. at/near file-load time), and
+never picks up ANY later mutation, regardless of when or how it's made."
+The second theory would also explain why `profileKeys`/
+`global.defaultBindSet` always look correct: those are set by AceDB's own
+`:New()` call very early in file load, so under this theory they'd just
+be faithfully re-saving whatever was already true before the session even
+started, not proof the save mechanism notices real changes - genuinely
+unverified whether either of those two fields has ever been observed to
+change value mid-investigation and then correctly persist the NEW value,
+versus simply having been stuck at the same value since before this
+investigation began.
+
+**v1.16: added a plain `/qr test` slash command** - sets
+`QuickRollSettingsDB.diagTestMarker = date("%H:%M:%S")`, nothing else, no
+AceDB involved, no event handler involved, just an ordinary mid-session
+table write triggered directly by typing a command. This isolates the
+variable cleanly: run `/qr test` a minute or so into a normal play
+session (NOT immediately after login, so it's unambiguously a
+mid-session write, not something indistinguishable from file-load-time
+state), then `/reload`, then read the live SavedVariables file directly
+(no need to catch anything in chat this time - just check whether
+`diagTestMarker` exists in the file afterward and holds the time it was
+set).
+- **If `diagTestMarker` shows up correctly**: an ordinary mid-session
+  write works fine - the failure is specific to writes made inside a
+  `PLAYER_LOGOUT` handler (both v1.14 and v1.15's mechanism), which still
+  doesn't explain the rarity-click bug on its own, and `raritySettings`
+  needs a fresh look at what's different about IT specifically (is it the
+  only thing using a numeric/non-string table key anywhere in this
+  addon's persisted data? Worth checking AH QuickPost's own persisted
+  shapes again with this specific lens).
+- **If `diagTestMarker` is missing/nil**: mid-session writes in general
+  don't survive on this client, regardless of mechanism - a much bigger
+  finding, meaning the "frozen at early-session snapshot" theory above is
+  likely correct, and no addon-side code fix exists for this at all
+  (would need to find some OTHER already-working addon on this account
+  that demonstrably saves a value changed well into a session, not just
+  at login, to either corroborate or rule out client-wide applicability
+  before concluding that).
+
+Remove the `/qr test` command (and the now-answered v1.15 diagnostic
+block) once this is confirmed either way.
+
 ## Bind-on-pickup auto-confirm detection logic - still worth revisiting
 ## once persistence is no longer a confounding variable
 

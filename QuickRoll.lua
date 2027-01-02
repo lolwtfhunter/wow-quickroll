@@ -543,6 +543,16 @@ SlashCmdList["QUICKROLL"] = function(msg)
     elseif msg == "off" then
         db.enabled = false
         print(PREFIX .. "Disabled.")
+    elseif msg == "test" then
+        -- TEMPORARY diagnostic (v1.16) - isolates whether an ordinary
+        -- mid-session write (no AceDB, no PLAYER_LOGOUT handler involved
+        -- at all - just a plain table field set from a slash command,
+        -- same mechanism profileKeys/global already use successfully)
+        -- survives a reload. Run `/qr test` mid-session, then /reload -
+        -- whoever reads the live SavedVariables file after can check
+        -- diagTestMarker directly; no need to catch anything in chat.
+        QuickRollSettingsDB.diagTestMarker = date("%H:%M:%S")
+        print(PREFIX .. ("diag: set diagTestMarker to %s"):format(QuickRollSettingsDB.diagTestMarker))
     else
         if Settings and Settings.OpenToCategory and optionsCategory then
             Settings.OpenToCategory(optionsCategory.ID)
